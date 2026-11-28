@@ -40,10 +40,21 @@ jobs:
         with:
           go-version: '1.27.3'
           cache: false
-      - name: Prepare exact candidate and audit panel source and dependency requirements
+      - name: Prepare locked base and stage isolated panel dependency candidate
         run: |
           set -euo pipefail
           bash scripts/prepare.sh
+          out="$GITHUB_WORKSPACE/consumer-results"
+          mkdir -p "$out"
+          cp .build/prepared-sources.lock "$out/"
+          (
+            cd .build/hiddify-core
+            go get github.com/go-chi/chi/v5@v5.3.0 github.com/google/cel-go@v0.30.0 golang.org/x/crypto@v0.58.1-0.20261009181718-2f1f834330b2
+            git diff --exit-code -- . ':!go.mod' ':!go.sum'
+            git diff -- go.mod go.sum > "$out/panel-dependency-candidate.patch"
+            go list -mod=readonly -m all > "$out/panel-module-graph.txt"
+            sha256sum go.mod go.sum > "$out/panel-module-checksums.txt"
+          )
           python3 scripts/audit-panel-consumer.py .build/hiddify-core consumers/panel consumer-results/panel-contract.json
       - name: Panel protocol regressions and tagged candidate build
         run: |
@@ -100,6 +111,9 @@ jobs:
           distribution: zulu
           java-version: '17'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
       - name: Install matching Android build tools
         run: |
           set -euo pipefail
