@@ -16,7 +16,27 @@ for item in lock["source_checks"]:
         checks.append({"path": item["path"], "status": "different-by-design",
                        "reason": "VetrOFF uses official gitlinks plus audited patches"})
         continue
-    ok = path.is_file() and item["contains"] in path.read_text(errors="replace")
+    source = path.read_text(errors="replace") if path.is_file() else ""
+    if (item["path"] == "hiddify-sing-box/protocol/awg/endpoint.go"
+            and item["contains"] == "metadata.User = receiver.peerUsers.Lookup(source.Addr)"):
+        # The upstream TCP and UDP handlers use different receiver names.
+        # Require the actual peer lookup assignment in BOTH handler bodies.
+        def has_peer_lookup(method):
+            match = re.search(
+                r"^func \((\w+) \*Endpoint\) " + re.escape(method)
+                + r"\([^\n]*\) \{\n(.*?)(?=^\}|\Z)",
+                source, re.MULTILINE | re.DOTALL)
+            if not match:
+                return False
+            receiver, body = match.groups()
+            return bool(re.search(
+                r"^\s*metadata\.User\s*=\s*" + re.escape(receiver)
+                + r"\.peerUsers\.Lookup\(source\.Addr\)\s*(?://[^\n]*)?$",
+                body, re.MULTILINE))
+        ok = all(has_peer_lookup(method) for method in
+                 ("NewConnectionEx", "NewPacketConnectionEx"))
+    else:
+        ok = item["contains"] in source and path.is_file()
     checks.append({"path": item["path"], "status": "pass" if ok else "fail",
                    "expected": item["contains"]})
 native = [{"path": path, "status": "pass" if (core / path).is_file() else "fail"}
