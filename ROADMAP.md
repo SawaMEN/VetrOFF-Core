@@ -8,7 +8,7 @@
 - [x] Detect personal fork updates not yet included in the audited patch snapshots.
 - [ ] Rebase Core and sing-box patch stacks onto current original upstream revisions without losing features.
 - [x] Split the large Core and sing-box baseline patches into ordered subsystem groups and verify unchanged source trees.
-- [ ] Add native Cronet, Android and Apple shared-library packages for GUI clients.
+- [x] Add native Cronet, Android and Apple library packages for GUI clients ([candidate packages](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46299042721)).
 
 ## 0.0.4 baseline migration
 

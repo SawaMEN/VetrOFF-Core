@@ -26,8 +26,24 @@ Consumers are pinned for the initial compatibility assessment:
   and Network Extension, including existing Swift smoke tests. No
   separate CLI process, no signed DMG publication in this audit.
 
-All three jobs are non-deploying. No application repository default,
-release channel, production installation or credentials are changed.
-The debug APK is not a signed production upgrade. Actual devices and
-real server traffic are a separate final gate. Sing and Soar's three
-upstream changes remain deferred.
+- iOS: package the ARM64 device and Apple Silicon simulator slices
+  in one XCFramework. Verify the binary architecture and public headers
+  for both slices before archiving. The SDK archive preserves framework
+  symlinks and ships with a checksum and the prepared source lock.
+
+The [consumer compatibility run](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46299042721)
+provides the candidate packages:
+
+| Artifact | Contents |
+| --- | --- |
+| `panel-consumer-candidate` | Linux amd64 panel CLI and matching Cronet library |
+| `android-consumer-candidate` | ARM64 AAR, root companion and debug APK |
+| `macos-consumer-candidate` | ARM64 XCFramework tested with the Swift app and Network Extension |
+| `ios-sdk-candidate` | Checksummed XCFramework archive for iOS ARM64 and the ARM64 simulator |
+
+The jobs use isolated candidate builds. The stable release and production
+client channels are unchanged. Device testing still needs installed
+clients and an owned test server. The Linux namespace test covers
+opening new TCP and UDP flows after switching network interfaces;
+Android and macOS client lifecycle and existing flows need separate
+device checks. The iOS package verifies the SDK build and slices.
