@@ -318,3 +318,58 @@ jobs:
           name: macos-consumer-candidate
           path: consumer-results/
           if-no-files-found: warn
+  ios:
+    needs: dependency_candidate
+    name: iOS device and simulator ARM64 SDK
+    runs-on: macos-15
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: unified-dependency-patch
+          path: dependency-candidate
+      - name: Build and verify the iOS XCFramework
+        run: |
+          set -euo pipefail
+          bash scripts/prepare.sh
+          python3 scripts/apply-consumer-dependencies.py .build/hiddify-core dependency-candidate .build/prepared-sources.lock
+          out="$GITHUB_WORKSPACE/ios-results"
+          mkdir -p "$out"
+          cp .build/prepared-sources.lock dependency-candidate/expected-tree dependency-candidate/patch.sha256 "$out/"
+          cd .build/hiddify-core
+          tags=$(make -s print-TAGS)
+          ios_tags=$(make -s print-IOS_ADD_TAGS)
+          test -n "$tags" && test -n "$ios_tags"
+          make lib_install
+          framework="$RUNNER_TEMP/HiddifyCore.xcframework"
+          "$(go env GOPATH)/bin/gomobile" bind -v -target=ios/arm64,iossimulator/arm64 -libname=HiddifyCore -tags="$tags,$ios_tags" -trimpath -ldflags='-s -w -checklinkname=0' -o "$framework" github.com/sagernet/sing-box/experimental/libbox ./platform/mobile
+          python3 - "$framework" <<'PY'
+          import pathlib, plistlib, subprocess, sys
+          root = pathlib.Path(sys.argv[1])
+          with (root / "Info.plist").open("rb") as stream:
+              libraries = plistlib.load(stream)["AvailableLibraries"]
+          slices = [(item["SupportedPlatform"], item.get("SupportedPlatformVariant", ""),
+                     item["SupportedArchitectures"]) for item in libraries]
+          if sorted(slices) != [("ios", "", ["arm64"]), ("ios", "simulator", ["arm64"])]:
+              raise SystemExit(f"Unexpected XCFramework slices: {slices}")
+          for item in libraries:
+              framework = root / item["LibraryIdentifier"] / item["LibraryPath"]
+              binary = framework / framework.stem
+              subprocess.run(["xcrun", "lipo", "-verify_arch", "arm64", str(binary)], check=True)
+              if not list(framework.glob("Headers/*.h")):
+                  raise SystemExit(f"Missing public headers: {framework}")
+          PY
+          ditto -c -k --keepParent "$framework" "$out/HiddifyCore-ios-arm64.xcframework.zip"
+          (cd "$out" && shasum -a 256 HiddifyCore-ios-arm64.xcframework.zip > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-sdk-candidate
+          path: ios-results/
+          if-no-files-found: error

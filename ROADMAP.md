@@ -3,22 +3,27 @@
 - [x] Fetch three original Hiddify source repositories and build a single CLI.
 - [x] Keep the fork changes as patch series in this repository.
 - [x] Build upstream candidates automatically and keep stable source pins reproducible.
-- [x] Configure desktop builds, regression tests and release publishing (current stable version: 0.0.3).
+- [x] Configure desktop builds, regression tests and release publishing (current stable version: 0.0.4).
 - [x] Gate upstream candidate builds behind a single patch-application preflight with conflict reports.
 - [x] Detect personal fork updates not yet included in the audited patch snapshots.
 - [ ] Rebase Core and sing-box patch stacks onto current original upstream revisions without losing features.
 - [x] Split the large Core and sing-box baseline patches into ordered subsystem groups and verify unchanged source trees.
 - [ ] Add native Cronet, Android and Apple shared-library packages for GUI clients.
 
-## Migration follow-up
+## 0.0.4 baseline migration
+
+The [final integration](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/45501843656)
+resolved all 210 reviewed paths. The [root promotion](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/45514252505)
+validated the five desktop targets and integrated the resulting pins into main.
+The separate rebase task above tracks newer upstream changes.
 
 - [x] Preserve historical migration checkpoints and automate their replay in main.
 - [x] Integrate the independent current-baseline three-way merge audit.
-- [ ] Reconcile historical checkpoints with the latest audited fork snapshots.
-- [ ] Resolve remaining WireGuard/AWG and Tailscale conflicts.
-- [ ] Resolve the other conflicts and review dependencies.
-- [ ] Fix failing routing tests and pass the integrated regression suite.
-- [ ] Pass the full build matrix and promote verified source pins together.
+- [x] Reconcile historical checkpoints with the latest audited fork snapshots.
+- [x] Resolve remaining WireGuard/AWG and Tailscale conflicts.
+- [x] Resolve the other conflicts and review dependencies.
+- [x] Fix failing routing tests and pass the integrated regression suite.
+- [x] Pass the full build matrix and promote verified source pins together.
 
 ## Adaptive Connect / Anti-DPI
 

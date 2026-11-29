@@ -1,7 +1,7 @@
 name: Adaptive Connect candidate
 on:
   push:
-    branches: [Anti-DPI]
+    branches: [main, Anti-DPI]
     paths:
       - 'migration/adaptive-connect/**'
       - 'patches/**'
@@ -40,7 +40,7 @@ jobs:
       - run: VETROFF_SOURCE_MODE=locked bash scripts/prepare.sh
       - uses: actions/setup-go@v6
         with:
-          go-version-file: .build/hiddify-core/hiddify-sing-box/go.mod
+          go-version-file: .build/hiddify-core/go.mod
           cache: false
       - run: bash scripts/test-anti-dpi-overlay.sh --reuse-sources --build-candidate
       - name: Upload tested experimental CLI (not a release)

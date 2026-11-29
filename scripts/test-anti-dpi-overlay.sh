@@ -140,7 +140,7 @@ if [[ "$build" == true ]]; then
   need sha256sum
   need git
   version=$(< "$ROOT/VERSION")
-  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid VERSION' >&2; exit 1; }
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]*)?$ ]] || { echo 'Invalid VERSION' >&2; exit 1; }
   revision=$(git -C "$ROOT" rev-parse HEAD)
   short=${revision:0:12}
   candidate_version="$version-anti-dpi.$short"
