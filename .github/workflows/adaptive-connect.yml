@@ -43,6 +43,12 @@ jobs:
           go-version-file: .build/hiddify-core/go.mod
           cache: false
       - run: bash scripts/test-anti-dpi-overlay.sh --reuse-sources --build-candidate
+      - name: Verify automatic failover across real local tunnels
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          out="dist/anti-dpi/$GITHUB_SHA"
+          sudo unshare --net -- bash -c 'ip link set lo up && exec python3 scripts/smoke-anti-dpi-cli.py --adaptive-failover "$1"' _ "$out/vetroff-core-anti-dpi-linux-amd64" | tee "$out/vetroff-core-anti-dpi-linux-amd64.failover.txt"
       - name: Upload tested experimental CLI (not a release)
         uses: actions/upload-artifact@v4
         with:

@@ -2,12 +2,14 @@
 """Exercise a built Linux CLI using services bound to localhost."""
 import argparse
 import base64
+from contextlib import contextmanager, ExitStack
 import http.client
 import http.server
 import json
 import os
 from pathlib import Path
 import socket
+import ssl
 import subprocess
 import tempfile
 import threading
@@ -111,13 +113,13 @@ def wait_for_listener(proc, port):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         if proc.poll() is not None:
-            raise RuntimeError(f"Shadowsocks server exited during startup: {proc.returncode}")
+            raise RuntimeError(f"test server exited during startup: {proc.returncode}")
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=1):
                 return
         except OSError:
             time.sleep(0.1)
-    raise RuntimeError("Shadowsocks server did not start listening")
+    raise RuntimeError("test server did not start listening")
 
 
 def shadowsocks_round_trip(binary, root, env, endpoint):
@@ -160,10 +162,142 @@ def shadowsocks_round_trip(binary, root, env, endpoint):
     print("PASS: Shadowsocks 2022 TCP round trip and server shutdown", flush=True)
 
 
+
+class RouteHandler(LocalHandler):
+    def do_GET(self):
+        if self.path != "/route":
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(self.server.route_marker)
+
+
+@contextmanager
+def serve(server):
+    with server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+
+
+@contextmanager
+def run_fixture_core(binary, root, env, config, name, flags=()):
+    log = root / f"{name}.log"
+    with log.open("wb") as output:
+        proc = subprocess.Popen(
+            [str(binary), "srun", "-c", str(config), *flags],
+            cwd=root, env=env, stdout=output, stderr=subprocess.STDOUT,
+        )
+        try:
+            yield proc
+        finally:
+            stop_process(proc)
+            if proc.returncode != 0:
+                raise RuntimeError(f"{name} exited with {proc.returncode}: {log.read_text(errors='replace')}")
+
+
+def wait_for_marker(proc, proxy_port, marker, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"adaptive CLI exited with {proc.returncode}")
+        conn = http.client.HTTPConnection("127.0.0.1", proxy_port, timeout=2)
+        try:
+            conn.request("GET", "http://198.18.0.2/route")
+            response = conn.getresponse()
+            if response.status == 200 and response.read(128) == marker:
+                return
+        except (OSError, http.client.HTTPException):
+            pass
+        finally:
+            conn.close()
+        time.sleep(0.2)
+    raise RuntimeError(f"did not receive response from {marker.decode()} tunnel")
+
+
+def adaptive_failover(binary, root, env):
+    if os.path.samefile("/proc/self/ns/net", "/proc/1/ns/net"):
+        raise RuntimeError("run the failover fixture in a private network namespace")
+    cert = root / "probe.pem"
+    key = root / "probe.key"
+    subprocess.run([
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+        "-keyout", str(key), "-out", str(cert),
+    ], check=True, capture_output=True, timeout=10)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    probe = http.server.ThreadingHTTPServer(("127.0.0.1", 443), LocalHandler)
+    probe.socket = context.wrap_socket(probe.socket, server_side=True)
+    env["SSL_CERT_FILE"] = str(cert)
+    transport = {"type": "shadowsocks", "method": "2022-blake3-aes-128-gcm",
+                 "password": base64.b64encode(os.urandom(16)).decode("ascii"), "network": "tcp"}
+    try:
+        with serve(probe), ExitStack() as fixtures:
+            outbounds = []
+            servers = {}
+            for tag in ("primary", "backup"):
+                origin = fixtures.enter_context(serve(
+                    http.server.ThreadingHTTPServer(("127.0.0.1", 0), RouteHandler)
+                ))
+                origin.route_marker = tag.encode()
+                port = free_port()
+                config = root / f"{tag}.json"
+                write_json(config, {
+                    "inbounds": [{**transport, "listen": "127.0.0.1", "listen_port": port}],
+                    "outbounds": [{"type": "direct", "tag": "direct"}],
+                    "route": {"final": "direct", "rules": [{
+                        "ip_cidr": ["198.18.0.2/32"], "action": "route", "outbound": "direct",
+                        "override_address": "127.0.0.1", "override_port": origin.server_port,
+                    }]},
+                })
+                servers[tag] = fixtures.enter_context(run_fixture_core(binary, root, env, config, tag))
+                wait_for_listener(servers[tag], port)
+                outbounds.append({**transport, "tag": tag, "server": "127.0.0.1", "server_port": port})
+
+            config = root / "selector.json"
+            policy = root / "policy.json"
+            proxy_port = free_port()
+            write_json(config, {
+                "inbounds": [{"type": "mixed", "listen": "127.0.0.1", "listen_port": proxy_port}],
+                "outbounds": [*outbounds, {"type": "selector", "tag": "adaptive",
+                                          "outbounds": ["primary", "backup"], "default": "primary"}],
+                "route": {"final": "adaptive"},
+            })
+            write_json(policy, {
+                "version": 1, "enabled": True, "failureThreshold": 2, "recoveryThreshold": 1,
+                "cooldownSeconds": 0, "maxAgeSeconds": 90, "failback": False,
+            })
+            flags = [
+                "--anti-dpi-policy", str(policy), "--anti-dpi-selector", "adaptive",
+                "--anti-dpi-probe-url", "https://127.0.0.1/health", "--anti-dpi-interval", "15s",
+                "--anti-dpi-history", "--anti-dpi-pool",
+            ]
+            with run_fixture_core(binary, root, env, config, "selector", flags) as client:
+                wait_for_marker(client, proxy_port, b"primary", 15)
+                print("PASS: opted-in selector forwarded through the primary tunnel", flush=True)
+                stop_process(servers["primary"])
+                wait_for_marker(client, proxy_port, b"backup", 65)
+                print("PASS: the same selector recovered through a verified backup tunnel", flush=True)
+        print("PASS: adaptive failover fixture stopped all Core processes", flush=True)
+    except Exception:
+        for log in sorted(root.glob("*.log")):
+            print(log.name)
+            print(log.read_text(errors="replace"))
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--shadowsocks", action="store_true", help="run the encrypted TCP round-trip test")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--shadowsocks", action="store_true", help="run the encrypted TCP round-trip test")
+    mode.add_argument("--adaptive-failover", action="store_true", help="run the opted-in tunnel failover test")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="vetroff-cli-smoke-") as work:
@@ -173,6 +307,9 @@ def main():
             directory = root / key.lower()
             directory.mkdir()
             env[key] = str(directory)
+        if args.adaptive_failover:
+            adaptive_failover(binary, root, env)
+            return
         # Only loopback services and ephemeral test credentials.
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), LocalHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
