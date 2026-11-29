@@ -362,7 +362,11 @@ jobs:
           for item in libraries:
               framework = root / item["LibraryIdentifier"] / item["LibraryPath"]
               binary = framework / framework.stem
-              subprocess.run(["xcrun", "lipo", "-verify_arch", "arm64", str(binary)], check=True)
+              archs = subprocess.check_output(
+                  ["xcrun", "lipo", "-archs", str(binary)], text=True,
+              ).split()
+              if archs != ["arm64"]:
+                  raise SystemExit(f"Unexpected binary architectures {archs}: {binary}")
               if not list(framework.glob("Headers/*.h")):
                   raise SystemExit(f"Missing public headers: {framework}")
           PY

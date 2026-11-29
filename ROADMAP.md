@@ -66,4 +66,5 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
 - [x] Confirm cross-repository CI against the pinned core commit (3x-ui run 45489515079; repeated after synchronization in run 45490030662).
 - [x] Configure separately versioned Linux amd64 experimental CLI artifact build, smoke checks and checksums.
 - [x] Add actual executable local proxy, opt-in rejection and graceful shutdown smoke gate plus practical test guide.
-- [ ] Confirm the candidate build and executable smoke job succeed, then perform practical testing.
+- [x] Confirm the experimental candidate build and executable smoke checks on [main](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46298119165).
+- [ ] Perform practical testing of the experimental candidate with real devices and owned servers.
