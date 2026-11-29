@@ -5734,7 +5734,7 @@ index 0000000000000000000000000000000000000000..4653c7bace910b88f46b6aa905c5cad3
 +	}
 +}
 diff --git a/v2/hcore/log_level_until.go b/v2/hcore/log_level_until.go
-index d6acf4941219c4e0e7d83427fed31789b2494454..f7e7c63126fc609eda1efc38445fbe223cde84a0 100644
+index 9db27afec786e39d6a83391a7c87a273e8fd5eac..66d582087370d64073bb09d75bc7af697b21cf16 100644
 --- a/v2/hcore/log_level_until.go
 +++ b/v2/hcore/log_level_until.go
 @@ -41,7 +41,10 @@ func coreLogLevel(name string) LogLevel {
@@ -5759,7 +5759,7 @@ index d6acf4941219c4e0e7d83427fed31789b2494454..f7e7c63126fc609eda1efc38445fbe22
  		defer logLevelEnd.Unlock()
  		// settings set since then have their own end, or none
 diff --git a/v2/hcore/log_level_until_test.go b/v2/hcore/log_level_until_test.go
-index 8b50e82a959c1bfc73ef99d5c0ba5f07b82775da..e1f9180e9b06bf532a2766e4658b68ca07f1ebb0 100644
+index 1cda0e8700dd026792dca3e788a2d7d4f5e0cfb5..c639112f162bc7743670d0f0d75e16f46a3c1b47 100644
 --- a/v2/hcore/log_level_until_test.go
 +++ b/v2/hcore/log_level_until_test.go
 @@ -21,14 +21,14 @@ func TestLogLevelEndsInTheCore(t *testing.T) {

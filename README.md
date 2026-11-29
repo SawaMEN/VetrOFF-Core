@@ -15,11 +15,11 @@ The stable sing-box commit matches the original Core gitlink. The ray2sing submo
 The 0.0.4 release trees are reproduced from the root pins, regenerated patch series and the separately pinned MasterDNS overlay. The old migration pipeline remains in Git history for reproducibility. Subsequent updates must regenerate the relevant patch series and verify the new source trees before promotion.
 
 The latest published stable release remains 0.0.4. Main builds
-the verified reduced 0.0.5-rc candidate from the same official root pins
-and the appended Core/sing-box patches. See patches/v5-candidate.lock.json
-for exact tested source provenance. Ten runtime commits are included;
-three require the unavailable upstream Sing and Soar dependencies.
-No native iOS or client integration is implied.
+0.0.5-rc with the Core pin at `b5a0e20`, which maps the app's panic
+log level to fatal. The sing-box pin still matches Core's original
+gitlink. [v5-candidate.lock.json](patches/v5-candidate.lock.json) records
+the earlier reduced v5 integration. The full v5 update requires upstream
+Sing and Soar revisions that the dependency remotes do not serve.
 
 ## Builds
 
