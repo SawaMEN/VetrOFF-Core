@@ -56,3 +56,108 @@ jobs:
           path: dist/anti-dpi/${{ github.sha }}/*
           if-no-files-found: error
           retention-days: 21
+
+  android-sdk:
+    needs: integration
+    name: Experimental Adaptive Connect Android ARM64 SDK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: VETROFF_SOURCE_MODE=locked bash scripts/prepare.sh
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: .build/hiddify-core/go.mod
+          cache: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - name: Build and package the experimental Android bindings
+        run: |
+          set -euo pipefail
+          sdkmanager "ndk;30.0.16248370" "platforms;android-24"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
+          bash scripts/test-anti-dpi-overlay.sh --reuse-sources --prepare-native
+          version="$(cat VERSION)-anti-dpi.${GITHUB_SHA:0:12}"
+          out="$GITHUB_WORKSPACE/dist/adaptive-android"
+          mkdir -p "$out"
+          cp .build/prepared-sources.lock "$out/"
+          printf '%s\n' "$GITHUB_SHA" > "$out/overlay-revision"
+          cd .build/adaptive-native
+          make android-arm64 CODE_VERSION="-X github.com/hiddify/hiddify-core/v2/hcommon/constants.Version=$version"
+          go run -mod=readonly ./cmd/internal/build_root
+          cp bin/hiddify-core.aar bin/libhiddify-root.so "$out/"
+          unzip -p "$out/hiddify-core.aar" classes.jar > "$RUNNER_TEMP/adaptive-classes.jar"
+          javap -classpath "$RUNNER_TEMP/adaptive-classes.jar" com.hiddify.core.mobile.Mobile > "$RUNNER_TEMP/adaptive-mobile-api"
+          javap -classpath "$RUNNER_TEMP/adaptive-classes.jar" com.hiddify.core.mobile.AdaptiveSession > "$RUNNER_TEMP/adaptive-session-api"
+          grep -F ' attachAdaptiveConnect(' "$RUNNER_TEMP/adaptive-mobile-api"
+          for method in select resume stateJSON clearHistory close; do
+            grep -Fi " $method(" "$RUNNER_TEMP/adaptive-session-api"
+          done
+          unzip -Z1 "$out/hiddify-core.aar" | grep -E '^jni/arm64-v8a/.+\.so$'
+          cd "$out"
+          sha256sum hiddify-core.aar libhiddify-root.so prepared-sources.lock overlay-revision > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vetroff-adaptive-android-arm64-${{ github.sha }}
+          path: dist/adaptive-android/
+          if-no-files-found: error
+
+  macos-sdk:
+    needs: integration
+    name: Experimental Adaptive Connect macOS ARM64 SDK
+    runs-on: macos-15
+    timeout-minutes: 80
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: VETROFF_SOURCE_MODE=locked bash scripts/prepare.sh
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: .build/hiddify-core/go.mod
+          cache: false
+      - name: Build and package the experimental macOS bindings
+        run: |
+          set -euo pipefail
+          bash scripts/test-anti-dpi-overlay.sh --reuse-sources --prepare-native
+          version="$(cat VERSION)-anti-dpi.${GITHUB_SHA:0:12}"
+          out="$GITHUB_WORKSPACE/dist/adaptive-macos"
+          mkdir -p "$out"
+          cp .build/prepared-sources.lock "$out/"
+          printf '%s\n' "$GITHUB_SHA" > "$out/overlay-revision"
+          cd .build/adaptive-native
+          tags=$(make -s print-TAGS)
+          mac_tags=$(make -s print-MACOS_ADD_TAGS)
+          test -n "$tags" && test -n "$mac_tags"
+          make lib_install
+          framework="$RUNNER_TEMP/HiddifyCore.xcframework"
+          "$(go env GOPATH)/bin/gomobile" bind -v -target=macos/arm64 -libname=HiddifyCore -tags="$tags,$mac_tags" -trimpath \
+            -ldflags="-s -w -checklinkname=0 -X github.com/hiddify/hiddify-core/v2/hcommon/constants.Version=$version" \
+            -macosversion=14.0 -o "$framework" github.com/sagernet/sing-box/experimental/libbox ./platform/mobile
+          fw=$(find "$framework" -type d -name HiddifyCore.framework)
+          test -f "$fw/HiddifyCore"
+          test "$(xcrun lipo -archs "$fw/HiddifyCore")" = arm64
+          grep -F 'MobileAttachAdaptiveConnect' "$fw"/Headers/*.h
+          grep -F 'MobileAdaptiveSession' "$fw"/Headers/*.h
+          ditto -c -k --keepParent "$framework" "$out/HiddifyCore-macos-arm64.xcframework.zip"
+          cd "$out"
+          shasum -a 256 HiddifyCore-macos-arm64.xcframework.zip prepared-sources.lock overlay-revision > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vetroff-adaptive-macos-arm64-${{ github.sha }}
+          path: dist/adaptive-macos/
+          if-no-files-found: error

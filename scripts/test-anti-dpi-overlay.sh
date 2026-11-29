@@ -5,13 +5,26 @@ need go
 need python3
 reuse=false
 build=false
+prepare_native=false
 for arg in "$@"; do
   case "$arg" in
     --reuse-sources) reuse=true ;;
     --build-candidate) build=true ;;
+    --prepare-native) prepare_native=true ;;
     *) echo "Unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
+if [[ "$prepare_native" == true ]]; then
+  if [[ "$build" == true ]]; then
+    echo 'Choose either the CLI build or native source preparation' >&2
+    exit 2
+  fi
+  native="$ROOT/.build/adaptive-native"
+  if [[ -e "$native" || -L "$native" ]]; then
+    echo "Native overlay path already exists: $native" >&2
+    exit 1
+  fi
+fi
 if [[ "$build" == true && "$(uname -sm)" != "Linux x86_64" ]]; then
   echo "Experimental candidate build currently requires Linux x86_64" >&2
   exit 2
@@ -127,15 +140,20 @@ p.write_text(s)
 PY
 cd "$sing"
 gofmt -w protocol/group/selector.go protocol/group/urltest.go protocol/group/adaptive_selector*.go protocol/group/adaptive_urltest*.go protocol/group/adaptive_lifecycle*.go protocol/group/adaptive_pool*.go protocol/group/adaptive_mux*.go protocol/group/adaptive_history*.go protocol/group/adaptive_diagnostic*.go protocol/group/adaptive_physical*.go protocol/group/adaptive_fingerprint*.go common/adaptiveconnect/*.go
-export CGO_ENABLED=0
-go test -mod=mod -count=1 -ldflags '-checklinkname=0' ./common/adaptiveconnect ./protocol/group -run 'TestAntiDPI|TestController'
-
 cd "$tmp/core"
-gofmt -w cmd/adaptive_cli*.go cmd/adaptive_mux*.go cmd/adaptive_diagnostic*.go cmd/cmd_sing_run.go
+gofmt -w cmd/adaptive_cli*.go cmd/adaptive_mux*.go cmd/adaptive_diagnostic*.go cmd/cmd_sing_run.go v2/hcore/native_adaptive.go platform/mobile/adaptive.go
+if [[ "$prepare_native" == true ]]; then
+  cd "$ROOT"
+  mv "$tmp/core" "$native"
+  echo "Experimental native sources prepared: $native"
+  exit 0
+fi
+
+export CGO_ENABLED=0
+(cd "$sing" && go test -mod=mod -count=1 -ldflags '-checklinkname=0' ./common/adaptiveconnect ./protocol/group -run 'TestAntiDPI|TestController')
 need make
 tags=$(cli_tags)
 go test -mod=mod -count=1 -tags "$tags" -ldflags '-checklinkname=0' ./cmd -run 'TestAntiDPICLI'
-gofmt -w v2/hcore/native_adaptive.go platform/mobile/adaptive.go
 go build -mod=mod -tags "$tags" ./platform/mobile
 
 # Build only after the same disposable overlay passes integration tests.

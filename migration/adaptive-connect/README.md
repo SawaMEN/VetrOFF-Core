@@ -162,5 +162,16 @@ waits for the worker to stop; call it off the UI thread. Closing the Core
 instance also cancels the worker. Establish a new attachment if the instance
 or selector was replaced during reload.
 
-The bridge builds only with the experimental overlay. The standard native
-artifacts and existing Android/macOS UI do not expose these controls yet.
+After the experimental integration job passes, the Adaptive Connect
+workflow builds native SDKs from the same overlay revision.
+
+| Artifact | Contents |
+| --- | --- |
+| `vetroff-adaptive-android-arm64-<commit>` | `hiddify-core.aar` with the Java bindings and `libhiddify-root.so` |
+| `vetroff-adaptive-macos-arm64-<commit>` | Zipped `HiddifyCore.xcframework` with the Objective-C bindings |
+
+Both archives contain `SHA256SUMS`, the prepared source lock and the overlay
+commit. Android verifies the session API in the AAR's Java classes. macOS
+checks the framework architecture and the generated declarations. The
+standard SDKs and the Android/macOS settings screens still use their
+existing integration.
