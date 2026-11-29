@@ -6,6 +6,7 @@ on:
       - '.github/workflows/consumer-compatibility.yml'
       - 'scripts/audit-panel-consumer.py'
       - 'scripts/apply-consumer-dependencies.py'
+      - 'scripts/smoke-anti-dpi-cli.py'
       - 'scripts/prepare.sh'
       - 'patches/**'
       - '.gitmodules'
@@ -91,6 +92,10 @@ jobs:
             bash scripts/test.sh --reuse-sources
           fi
           GOOS="${TARGET%/*}" GOARCH="${TARGET#*/}" CGO_ENABLED=0 bash scripts/build.sh --reuse-sources
+      - name: Verify encrypted TCP traffic with the shared dependency patch
+        if: matrix.target == 'linux/amd64'
+        timeout-minutes: 2
+        run: python3 scripts/smoke-anti-dpi-cli.py --shadowsocks dist/vetroff-core-linux-amd64
   panel:
     needs: dependency_candidate
     name: 3x-ui server build and contract

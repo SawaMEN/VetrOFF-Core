@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise the built Linux candidate without a VPN server or external test URL."""
+"""Exercise a built Linux CLI using services bound to localhost."""
 import argparse
+import base64
 import http.client
 import http.server
 import json
@@ -105,25 +106,82 @@ def rejected_run(binary, root, env, config, name, flags, expected):
     print(f"PASS: {name}: rejected without starting adaptive probes", flush=True)
 
 
+
+def wait_for_listener(proc, port):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"Shadowsocks server exited during startup: {proc.returncode}")
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                return
+        except OSError:
+            time.sleep(0.1)
+    raise RuntimeError("Shadowsocks server did not start listening")
+
+
+def shadowsocks_round_trip(binary, root, env, endpoint):
+    password = base64.b64encode(os.urandom(16)).decode("ascii")
+    transport = {"type": "shadowsocks", "method": "2022-blake3-aes-128-gcm",
+                 "password": password, "network": "tcp"}
+    server_port = free_port()
+    server_config = root / "shadowsocks-server.json"
+    write_json(server_config, {
+        "inbounds": [{**transport, "listen": "127.0.0.1", "listen_port": server_port}],
+        "outbounds": [{"type": "direct", "tag": "direct"}],
+        "route": {"final": "direct"},
+    })
+    server_log = root / "shadowsocks-server.log"
+    try:
+        with server_log.open("wb") as stream:
+            server = subprocess.Popen(
+                [str(binary), "srun", "-c", str(server_config)],
+                cwd=root, env=env, stdout=stream, stderr=subprocess.STDOUT,
+            )
+            try:
+                wait_for_listener(server, server_port)
+                client_port = free_port()
+                client_config = root / "shadowsocks-client.json"
+                write_json(client_config, {
+                    "inbounds": [{"type": "mixed", "listen": "127.0.0.1", "listen_port": client_port}],
+                    "outbounds": [{**transport, "tag": "encrypted",
+                                   "server": "127.0.0.1", "server_port": server_port}],
+                    "route": {"final": "encrypted"},
+                })
+                successful_run(binary, root, env, client_config, client_port, endpoint,
+                               "Shadowsocks-client", [])
+            finally:
+                stop_process(server)
+            if server.returncode != 0:
+                raise RuntimeError(f"Shadowsocks server shutdown exit: {server.returncode}")
+    except Exception:
+        print(server_log.read_text(errors="replace"))
+        raise
+    print("PASS: Shadowsocks 2022 TCP round trip and server shutdown", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--shadowsocks", action="store_true", help="run the encrypted TCP round-trip test")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="anti-dpi-smoke-") as work:
+    with tempfile.TemporaryDirectory(prefix="vetroff-cli-smoke-") as work:
         root = Path(work)
         env = dict(os.environ)
         for key in ("HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
             directory = root / key.lower()
             directory.mkdir()
             env[key] = str(directory)
-        # No external service, TUN, elevated privileges, or real credentials.
-        # This fixture intentionally uses only a normal local direct outbound.
+        # Only loopback services and ephemeral test credentials.
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), LocalHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
             endpoint = f"http://127.0.0.1:{server.server_port}/health"
+            if args.shadowsocks:
+                shadowsocks_round_trip(binary, root, env, endpoint)
+                return
             port = free_port()
             config = root / "config.json"
             write_json(config, {
