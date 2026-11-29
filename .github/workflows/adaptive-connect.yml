@@ -161,3 +161,65 @@ jobs:
           name: vetroff-adaptive-macos-arm64-${{ github.sha }}
           path: dist/adaptive-macos/
           if-no-files-found: error
+
+  android-app:
+    name: Experimental Adaptive Connect Android debug APK
+    needs: android-sdk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      CHANNEL: dev
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: SawaMEN/hiddify-app
+          ref: c10f67692941fdf1a87581618f8c6f9aef2fad9e
+          path: adaptive-app
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: vetroff-adaptive-android-arm64-${{ github.sha }}
+          path: adaptive-sdk
+      - name: Package and verify the experimental client
+        run: |
+          set -euo pipefail
+          sdk="$GITHUB_WORKSPACE/adaptive-sdk"
+          (cd "$sdk" && sha256sum -c SHA256SUMS)
+          test "$(cat "$sdk/overlay-revision")" = "$GITHUB_SHA"
+          sdkmanager "ndk;30.0.16248370" "platforms;android-24" "platforms;android-37.0" "build-tools;37.0.0" "cmake;3.22.1"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
+          cd adaptive-app
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp "$sdk/libhiddify-root.so" android/app/src/main/jniLibs/arm64-v8a/
+          (cd android && ./gradlew :app:assembleDebug --console=plain "-PadaptiveCoreAar=$sdk/hiddify-core.aar")
+          apk=$(find build/app/outputs/apk/debug -name '*.apk' -type f | head -n 1)
+          test -n "$apk"
+          out="$GITHUB_WORKSPACE/dist/adaptive-android-app"
+          mkdir -p "$out"
+          cp "$apk" "$out/VetrOFF-Adaptive-Android-arm64-debug.apk"
+          git rev-parse HEAD > "$out/app-revision"
+          cp "$sdk/overlay-revision" "$sdk/prepared-sources.lock" "$out/"
+          python3 - "$out/VetrOFF-Adaptive-Android-arm64-debug.apk" <<'PY'
+          import re, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              if "lib/arm64-v8a/libhiddify-root.so" not in apk.namelist():
+                  raise SystemExit("Android ARM64 root companion is missing")
+              if not any(b"Lcom/hiddify/core/mobile/AdaptiveSession;" in apk.read(name)
+                         for name in apk.namelist() if re.fullmatch(r"classes\d*\.dex", name)):
+                  raise SystemExit("AdaptiveSession binding is missing from the APK")
+          PY
+          cd "$out"
+          sha256sum VetrOFF-Adaptive-Android-arm64-debug.apk app-revision overlay-revision prepared-sources.lock > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vetroff-adaptive-android-debug-${{ github.sha }}
+          path: dist/adaptive-android-app/
+          if-no-files-found: error
