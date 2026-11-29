@@ -159,10 +159,21 @@ jobs:
           apk=$(find build/app/outputs/apk/debug -name '*.apk' -type f | head -n 1)
           test -n "$apk"
           cp "$apk" "$out/VetrOFF-Core-candidate-debug.apk"
-          python3 - "$out/VetrOFF-Core-candidate-debug.apk" "$out/libhiddify-root.so" <<'PY'
-          import pathlib, sys, zipfile
-          with zipfile.ZipFile(sys.argv[1]) as apk:
-              assert apk.read("lib/arm64-v8a/libhiddify-root.so") == pathlib.Path(sys.argv[2]).read_bytes()
+          # AGP packages either the original PIE or its output from llvm-strip --strip-unneeded.
+          stripped="$RUNNER_TEMP/libhiddify-root-stripped.so"
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" \
+            --strip-unneeded -o "$stripped" "$out/libhiddify-root.so"
+          python3 - "$out/VetrOFF-Core-candidate-debug.apk" "$out/libhiddify-root.so" "$stripped" <<'PY'
+          import hashlib, pathlib, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk, apk.open("lib/arm64-v8a/libhiddify-root.so") as root:
+              packaged = hashlib.file_digest(root, "sha256").hexdigest()
+          for path in map(pathlib.Path, sys.argv[2:]):
+              with path.open("rb") as candidate:
+                  if hashlib.file_digest(candidate, "sha256").hexdigest() == packaged:
+                      print(f"Packaged ARM64 root companion matches {path.name}")
+                      break
+          else:
+              raise SystemExit("Packaged ARM64 root companion differs from the original and its NDK-stripped output")
           PY
       - uses: actions/upload-artifact@v4
         if: always()
