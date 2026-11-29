@@ -37,6 +37,8 @@ cp "$ROOT/migration/anti-dpi-overlay/urltest_adapter_test.go.txt" "$sing/protoco
 cp "$ROOT/migration/anti-dpi-overlay/selector_lifecycle.go.txt" "$sing/protocol/group/adaptive_lifecycle.go"
 cp "$ROOT/migration/anti-dpi-overlay/selector_lifecycle_test.go.txt" "$sing/protocol/group/adaptive_lifecycle_test.go"
 cp "$ROOT/migration/anti-dpi-overlay/cli_adaptive.go.txt" "$tmp/core/cmd/adaptive_cli.go"
+cp "$ROOT/migration/anti-dpi-overlay/hcore_adaptive.go.txt" "$tmp/core/v2/hcore/native_adaptive.go"
+cp "$ROOT/migration/anti-dpi-overlay/mobile_adaptive.go.txt" "$tmp/core/platform/mobile/adaptive.go"
 cp "$ROOT/migration/anti-dpi-overlay/cli_adaptive_test.go.txt" "$tmp/core/cmd/adaptive_cli_test.go"
 cp "$ROOT/migration/anti-dpi-overlay/selector_pool.go.txt" "$sing/protocol/group/adaptive_pool.go"
 cp "$ROOT/migration/anti-dpi-overlay/selector_pool_test.go.txt" "$sing/protocol/group/adaptive_pool_test.go"
@@ -133,6 +135,8 @@ gofmt -w cmd/adaptive_cli*.go cmd/adaptive_mux*.go cmd/adaptive_diagnostic*.go c
 need make
 tags=$(cli_tags)
 go test -mod=mod -count=1 -tags "$tags" -ldflags '-checklinkname=0' ./cmd -run 'TestAntiDPICLI'
+gofmt -w v2/hcore/native_adaptive.go platform/mobile/adaptive.go
+go build -mod=mod -tags "$tags" ./platform/mobile
 
 # Build only after the same disposable overlay passes integration tests.
 # Never invoke the stable release builder or write into its output directory.

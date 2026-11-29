@@ -1,0 +1,26 @@
+package mobile
+
+import "github.com/hiddify/hiddify-core/v2/hcore"
+
+// AdaptiveSession is the gomobile handle for a single running Core instance.
+type AdaptiveSession struct {
+	session *hcore.NativeAdaptiveSession
+}
+
+// AttachAdaptiveConnect is an explicit post-start action. The client supplies
+// local preferences after receiving user consent.
+func AttachAdaptiveConnect(policyJSON, selectorTag, probeURL string, intervalSeconds int32, pool, history bool) (*AdaptiveSession, error) {
+	session, err := hcore.AttachNativeAdaptiveConnect(policyJSON, selectorTag, probeURL, intervalSeconds, pool, history)
+	if err != nil {
+		return nil, err
+	}
+	return &AdaptiveSession{session: session}, nil
+}
+
+func (s *AdaptiveSession) Select(tag string) error { return s.session.Select(tag) }
+func (s *AdaptiveSession) Resume() error           { return s.session.Resume() }
+func (s *AdaptiveSession) StateJSON() (string, error) {
+	return s.session.StateJSON()
+}
+func (s *AdaptiveSession) ClearHistory() error { return s.session.ClearHistory() }
+func (s *AdaptiveSession) Close()              { s.session.Close() }

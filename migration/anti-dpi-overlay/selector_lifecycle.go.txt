@@ -239,11 +239,33 @@ func (o *AdaptiveSelectorOwner) close() {
 	o.controller.Close()
 }
 
+// AdaptiveAttachedTo identifies the current native attachment using the
+// session context passed when it was enabled.
+func (s *Selector) AdaptiveAttachedTo(session context.Context) bool {
+	s.adaptiveLifecycleMu.Lock()
+	defer s.adaptiveLifecycleMu.Unlock()
+	return s.adaptiveOwner != nil && s.adaptiveOwner.parent == session
+}
+
+// DisableAdaptiveFor leaves a newer attachment in place when an old
+// session's worker finishes.
+func (s *Selector) DisableAdaptiveFor(session context.Context) {
+	s.adaptiveLifecycleMu.Lock()
+	defer s.adaptiveLifecycleMu.Unlock()
+	if s.adaptiveOwner != nil && s.adaptiveOwner.parent == session {
+		s.disableAdaptiveLocked()
+	}
+}
+
 func (s *Selector) DisableAdaptive() {
 	s.adaptiveLifecycleMu.Lock()
 	defer s.adaptiveLifecycleMu.Unlock()
-	if o:=s.adaptiveOwner;o!=nil {
+	s.disableAdaptiveLocked()
+}
+
+func (s *Selector) disableAdaptiveLocked() {
+	if o := s.adaptiveOwner; o != nil {
 		o.close()
-		s.adaptiveOwner=nil
+		s.adaptiveOwner = nil
 	}
 }

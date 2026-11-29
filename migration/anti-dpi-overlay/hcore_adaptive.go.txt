@@ -1,0 +1,160 @@
+package hcore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+
+	ac "github.com/sagernet/sing-box/common/adaptiveconnect"
+	"github.com/sagernet/sing-box/protocol/group"
+)
+
+// Native attachment, calls and detach are serialized so a retired handle
+// cannot act on a newer attachment to the same selector.
+var nativeAdaptiveMu sync.Mutex
+
+type NativeAdaptiveSession struct {
+	selector *group.Selector
+	ctx      context.Context
+	cancel   context.CancelFunc
+	done     chan struct{}
+}
+
+// AttachNativeAdaptiveConnect is called after a native client starts Core and
+// the user explicitly enables the feature. Policy and endpoint are supplied
+// separately from the parsed tunnel profile or subscription.
+func AttachNativeAdaptiveConnect(policyJSON, selectorTag, endpoint string, intervalSeconds int32, pool, history bool) (*NativeAdaptiveSession, error) {
+	policy, err := ac.ParseConfig([]byte(policyJSON))
+	if err != nil {
+		return nil, err
+	}
+	if !policy.Enabled {
+		return nil, errors.New("Adaptive Connect policy is disabled")
+	}
+	if selectorTag == "" || strings.TrimSpace(selectorTag) != selectorTag {
+		return nil, errors.New("Adaptive Connect requires a selector tag")
+	}
+	if intervalSeconds < 15 || intervalSeconds > 300 || int(intervalSeconds) >= policy.MaxAgeSeconds {
+		return nil, errors.New("Adaptive Connect interval must be 15..300s and shorter than observation max age")
+	}
+
+	// Serialize attachment with Core stop and hot reload. The worker does not
+	// hold this lock while probing the network.
+	static.lock.Lock()
+	defer static.lock.Unlock()
+	nativeAdaptiveMu.Lock()
+	defer nativeAdaptiveMu.Unlock()
+	instance, parent := static.running()
+	if instance == nil || parent.Err() != nil || currentCoreState() == CoreStates_STOPPING {
+		return nil, errors.New("Core is not running")
+	}
+	outbound, _ := instance.Outbound().Outbound(selectorTag)
+	selector, ok := outbound.(*group.Selector)
+	if !ok {
+		return nil, errors.New("Adaptive Connect requires a running plain selector")
+	}
+	budget := ac.DefaultPoolPolicy()
+	budget.Enabled = pool
+	historyPolicy := ac.DefaultHistoryPolicy()
+	historyPolicy.Enabled = history
+	ctx, cancel := context.WithCancel(parent)
+	err = selector.EnableAdaptiveFeatures(ctx, policy, true, endpoint, budget, pool, nil, false, historyPolicy, history)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+
+	session := &NativeAdaptiveSession{selector: selector, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	go session.run(time.Duration(intervalSeconds) * time.Second)
+	return session, nil
+}
+
+func (s *NativeAdaptiveSession) run(interval time.Duration) {
+	defer close(s.done)
+	defer func() {
+		s.cancel()
+		nativeAdaptiveMu.Lock()
+		defer nativeAdaptiveMu.Unlock()
+		s.selector.DisableAdaptiveFor(s.ctx)
+	}()
+
+	for s.ctx.Err() == nil && s.selector.AdaptiveAttachedTo(s.ctx) {
+		_, _ = s.selector.RunAdaptiveCycle(s.ctx)
+		timer := time.NewTimer(interval)
+		select {
+		case <-s.ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+func (s *NativeAdaptiveSession) Close() {
+	if s == nil || s.cancel == nil {
+		return
+	}
+	s.cancel()
+	<-s.done
+}
+
+func (s *NativeAdaptiveSession) Select(tag string) error {
+	nativeAdaptiveMu.Lock()
+	defer nativeAdaptiveMu.Unlock()
+	if !s.active() {
+		return ac.ErrControllerInactive
+	}
+	if !s.selector.SelectOutbound(tag) {
+		return errors.New("outbound is unavailable in the adaptive selector")
+	}
+	return nil
+}
+
+func (s *NativeAdaptiveSession) Resume() error {
+	nativeAdaptiveMu.Lock()
+	defer nativeAdaptiveMu.Unlock()
+	if !s.active() {
+		return ac.ErrControllerInactive
+	}
+	return s.selector.ResumeAdaptive()
+}
+
+func (s *NativeAdaptiveSession) ClearHistory() error {
+	nativeAdaptiveMu.Lock()
+	defer nativeAdaptiveMu.Unlock()
+	if !s.active() {
+		return ac.ErrControllerInactive
+	}
+	s.selector.ClearAdaptiveHistory()
+	return nil
+}
+
+func (s *NativeAdaptiveSession) StateJSON() (string, error) {
+	nativeAdaptiveMu.Lock()
+	defer nativeAdaptiveMu.Unlock()
+	if !s.active() {
+		return "", ac.ErrControllerInactive
+	}
+	state := struct {
+		Version   int                          `json:"version"`
+		ActiveTag string                       `json:"activeTag"`
+		Pool      *ac.PoolSnapshot             `json:"pool,omitempty"`
+		History   map[string]ac.HistorySummary `json:"history,omitempty"`
+	}{
+		Version: 1,
+		Pool:    s.selector.AdaptivePoolState(),
+		History: s.selector.AdaptiveHistoryState(),
+	}
+	if selected := s.selector.Selected("tcp"); selected != nil {
+		state.ActiveTag = selected.Tag()
+	}
+	data, err := json.Marshal(state)
+	return string(data), err
+}
+
+func (s *NativeAdaptiveSession) active() bool {
+	return s != nil && s.ctx != nil && s.ctx.Err() == nil && s.selector.AdaptiveAttachedTo(s.ctx)
+}

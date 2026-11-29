@@ -143,3 +143,24 @@ The candidate artifact now requires five executable smoke cases: ordinary startu
 ### Diagnostic cancellation regression
 
 Single-address reports now distinguish a diagnostic-owned endpoint timeout (a measured outcome) from a canceled or expired caller context (incomplete report). TCP/TLS/HTTP/DNS operation failures preserve the active context cause instead of reporting generic socket-close errors. Connectivity stops after a canceled stage and retains the collected partial result. Existing v1 report fields are unchanged. Synthetic tests cover parent cancellation, parent deadline, no additional dials and successful operation preservation. CI verification remains required.
+
+
+## Native client bridge
+
+The experimental overlay adds `mobile.AttachAdaptiveConnect` to the native
+binding. After the client starts Core and the user enables Adaptive Connect,
+pass the local v1 policy JSON, the running plain TCP selector tag, an owned
+HTTPS 204 probe URL, the interval in seconds, and the independent pool and
+history preferences. Keep policy and probe settings separate from the
+subscription and the tunnel profile.
+
+Keep the returned `AdaptiveSession` in the process that owns the tunnel.
+Use `Select(tag)` to select a profile and pause automatic selection, `Resume()`
+to restore it, `StateJSON()` for the active tag and optional local observations,
+and `ClearHistory()` to clear those observations. `Close()` cancels checks and
+waits for the worker to stop; call it off the UI thread. Closing the Core
+instance also cancels the worker. Establish a new attachment if the instance
+or selector was replaced during reload.
+
+The bridge builds only with the experimental overlay. The standard native
+artifacts and existing Android/macOS UI do not expose these controls yet.
