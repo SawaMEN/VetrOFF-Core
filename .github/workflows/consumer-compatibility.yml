@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/consumer-compatibility.yml'
       - 'scripts/audit-panel-consumer.py'
+      - 'scripts/apply-consumer-dependencies.py'
       - 'scripts/prepare.sh'
       - 'patches/**'
       - '.gitmodules'
@@ -22,7 +23,76 @@ env:
   GOTOOLCHAIN: local
   GOWORK: 'off'
 jobs:
+  dependency_candidate:
+    name: Resolve and lock a single dependency patch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Generate exact dependency-only patch and source tree
+        run: |
+          set -euo pipefail
+          bash scripts/prepare.sh
+          out="$GITHUB_WORKSPACE/dependency-candidate"
+          mkdir -p "$out"
+          cd .build/hiddify-core
+          base=$(git write-tree)
+          go get github.com/go-chi/chi/v5@v5.3.0 github.com/google/cel-go@v0.30.0 golang.org/x/crypto@v0.58.1-0.20261009181718-2f1f834330b2
+          git diff --ignore-submodules=all --exit-code -- . ':!go.mod' ':!go.sum'
+          git diff --binary --full-index -- go.mod go.sum > "$out/0003-consumer-dependencies.patch"
+          test -s "$out/0003-consumer-dependencies.patch"
+          git add -- go.mod go.sum
+          candidate=$(git write-tree)
+          go list -mod=readonly -m all > "$out/module-graph.txt"
+          printf '%s\n' "$base" > "$out/base-tree"
+          printf '%s\n' "$candidate" > "$out/expected-tree"
+          sha256sum go.mod go.sum > "$out/module-checksums.txt"
+          (cd "$out" && sha256sum 0003-consumer-dependencies.patch > patch.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unified-dependency-patch
+          path: dependency-candidate/
+          if-no-files-found: error
+  cli_candidate:
+    name: Shared dependency candidate CLI ${{ matrix.target }}
+    needs: dependency_candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [linux/amd64, linux/arm64, windows/amd64, darwin/arm64, darwin/amd64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: unified-dependency-patch
+          path: dependency-candidate
+      - name: Apply exact candidate and run CLI gates
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          bash scripts/prepare.sh
+          python3 scripts/apply-consumer-dependencies.py .build/hiddify-core dependency-candidate .build/prepared-sources.lock
+          if [[ "$TARGET" == linux/amd64 ]]; then
+            bash scripts/test.sh --reuse-sources
+          fi
+          GOOS="${TARGET%/*}" GOARCH="${TARGET#*/}" CGO_ENABLED=0 bash scripts/build.sh --reuse-sources
   panel:
+    needs: dependency_candidate
     name: 3x-ui server build and contract
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -40,21 +110,18 @@ jobs:
         with:
           go-version: '1.27.3'
           cache: false
-      - name: Prepare locked base and stage isolated panel dependency candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: unified-dependency-patch
+          path: dependency-candidate
+      - name: Prepare exact shared dependency candidate and audit panel
         run: |
           set -euo pipefail
           bash scripts/prepare.sh
-          out="$GITHUB_WORKSPACE/consumer-results"
-          mkdir -p "$out"
-          cp .build/prepared-sources.lock "$out/"
-          (
-            cd .build/hiddify-core
-            go get github.com/go-chi/chi/v5@v5.3.0 github.com/google/cel-go@v0.30.0 golang.org/x/crypto@v0.58.1-0.20261009181718-2f1f834330b2
-            git diff --ignore-submodules=all --exit-code -- . ':!go.mod' ':!go.sum'
-            git diff -- go.mod go.sum > "$out/panel-dependency-candidate.patch"
-            go list -mod=readonly -m all > "$out/panel-module-graph.txt"
-            sha256sum go.mod go.sum > "$out/panel-module-checksums.txt"
-          )
+          python3 scripts/apply-consumer-dependencies.py .build/hiddify-core dependency-candidate .build/prepared-sources.lock
+          mkdir -p consumer-results
+          cp dependency-candidate/* consumer-results/
+          cp .build/prepared-sources.lock consumer-results/
           python3 scripts/audit-panel-consumer.py .build/hiddify-core consumers/panel consumer-results/panel-contract.json
       - name: Panel protocol regressions and tagged candidate build
         run: |
@@ -89,6 +156,7 @@ jobs:
           path: consumer-results/
           if-no-files-found: warn
   android:
+    needs: dependency_candidate
     name: Android ARM64 SDK and APK compatibility
     runs-on: ubuntu-24.04
     timeout-minutes: 100
@@ -119,10 +187,15 @@ jobs:
           set -euo pipefail
           sdkmanager "ndk;30.0.16248370" "platforms;android-24" "platforms;android-37.0" "build-tools;37.0.0" "cmake;3.22.1"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: unified-dependency-patch
+          path: dependency-candidate
       - name: Build AAR and root companion from the exact patched sources
         run: |
           set -euo pipefail
           bash scripts/prepare.sh
+          python3 scripts/apply-consumer-dependencies.py .build/hiddify-core dependency-candidate .build/prepared-sources.lock
           version=$(cat VERSION)
           cd .build/hiddify-core
           go test -mod=readonly -count=1 -timeout=8m -tags "$(make -s print-NATIVE_TEST_TAGS NAIVE=0)" -ldflags '-checklinkname=0' ./platform/mobile
@@ -182,6 +255,7 @@ jobs:
           path: consumer-results/
           if-no-files-found: warn
   macos:
+    needs: dependency_candidate
     name: macOS ARM64 native framework and Swift client
     runs-on: macos-15
     timeout-minutes: 85
@@ -199,10 +273,15 @@ jobs:
         with:
           go-version: '1.27.3'
           cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: unified-dependency-patch
+          path: dependency-candidate
       - name: Bind native macOS framework
         run: |
           set -euo pipefail
           bash scripts/prepare.sh
+          python3 scripts/apply-consumer-dependencies.py .build/hiddify-core dependency-candidate .build/prepared-sources.lock
           out="$GITHUB_WORKSPACE/consumer-results"
           mkdir -p "$out"
           cd .build/hiddify-core
