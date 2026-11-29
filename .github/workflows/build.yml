@@ -83,7 +83,7 @@ jobs:
             .build/*.patch.log
             .build/patch-report.md
           if-no-files-found: warn
-          retention-days: 21
+          retention-days: 7
 
   fork_audit:
     name: Check whether personal forks advanced
@@ -156,7 +156,7 @@ jobs:
           name: vetroff-core-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/vetroff-core-${{ matrix.goos }}-${{ matrix.goarch }}*
           if-no-files-found: error
-          retention-days: 21
+          retention-days: 7
 
   release:
     name: Publish stable release
