@@ -22,3 +22,8 @@ done
 stub_tags=$(printf '%s' "$tags" | tr ', ' '\n\n' | grep -vx 'with_masque' | paste -sd, -)
 go test -mod=readonly -count=1 -timeout=5m -tags "$stub_tags" -ldflags '-checklinkname=0' -run '^TestH_WARPLastTunnel$' -v github.com/sagernet/sing-box/protocol/warp | tee "$report/warp-stub.log"
 grep -Fq -- '--- PASS: TestH_WARPLastTunnel ' "$report/warp-stub.log"
+
+# Consumers without with_call must still register the disabled Call outbound.
+no_call_tags=$(printf '%s' "$tags" | tr ', ' '\n\n' | grep -vx 'with_call' | paste -sd, -)
+go test -mod=readonly -count=1 -timeout=5m -tags "$no_call_tags" -ldflags '-checklinkname=0' -run '^TestH_CallOutboundStubRegistered$' -v github.com/sagernet/sing-box/include | tee "$report/call-stub.log"
+grep -Fq -- '--- PASS: TestH_CallOutboundStubRegistered ' "$report/call-stub.log"

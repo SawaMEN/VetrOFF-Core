@@ -126,3 +126,4 @@
 0001-0126-transport-wireguard.patch
 0001-0127-root.patch
 0002-verified-v5-rc.patch
+0003-restore-call-outbound-stub.patch
