@@ -145,7 +145,7 @@ jobs:
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         timeout-minutes: 2
         run: python3 scripts/smoke-anti-dpi-cli.py --shadowsocks dist/vetroff-core-linux-amd64
-      - name: Verify Linux TUN auto-route, TCP, UDP and cleanup
+      - name: Verify Linux TUN traffic, uplink switch and cleanup
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         timeout-minutes: 2
         run: |
