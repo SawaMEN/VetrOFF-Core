@@ -7,6 +7,7 @@
 - [x] Gate upstream candidate builds behind a single patch-application preflight with conflict reports.
 - [x] Detect personal fork updates not yet included in the audited patch snapshots.
 - [ ] Rebase Core and sing-box patch stacks onto current original upstream revisions without losing features.
+  The Core source pin already matches upstream `main` at `b5a0e20`. The upstream sing-box `v5` revision `b11238d` names two dependency commits that their configured remotes reject with `not our ref`: sing `39d22feb` and soar `d7c81ce7`. The rebase needs fetchable exact pins before validation.
 - [x] Split the large Core and sing-box baseline patches into ordered subsystem groups and verify unchanged source trees.
 - [x] Add native Cronet, Android and Apple library packages for GUI clients ([candidate packages](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46299042721)).
 
@@ -50,11 +51,11 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
 - [x] Add opt-in Adaptive MUX policy for validated preconfigured TCP profiles.
 - [x] Add opt-in CLI typed profile comparison and live MUX state validation to the selector owner for plain VLESS/Trojan TCP pairs.
 - [ ] Confirm integrated MUX tests and real compatible server behavior; review additional transports.
-  [VLESS and Trojan TLS with yamux passed against local sing-box servers](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46356906131). Coverage of the other multiplex protocols and independent server implementations is open.
+  [VLESS and Trojan TLS with yamux passed against local sing-box servers](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46356906131). The remaining allowlisted VLESS MUX protocols (`h2mux`, `smux` and `rmux`) now have distinct jobs. Compatibility requires the server to implement sing-mux for the selected protocol.
 - [x] Add opt-in logical connection budget candidate with race-safe reservations.
 - [x] Wire optional logical TCP budget into Selector dial/close and interrupt lifecycle in overlay.
 - [ ] Verify integrated budget tests, real transport resource usage and broader routing coverage.
-  Lease cleanup and network-reset integration tests pass. The [32-connection VLESS test](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46356906131/job/141644870387) found that the router dialed the resolved leaf directly. Routed TCP now uses the opted-in selector for the dial while preserving the resolved chain for tracking. The fix, physical transport resource measurements and broader routing coverage still need verification.
+  Lease cleanup and network-reset integration tests pass. The [32-connection VLESS test](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46356906131/job/141644870387) found that the router dialed the resolved leaf directly. Routed TCP now uses the opted-in selector for the dial while preserving the resolved chain for tracking. The fixture now covers an explicit route rule and checks established transport sockets at capacity and after close.
 - [x] Add bounded opt-in in-memory availability history and probe ordering candidate.
 - [x] Bind random attachment/profile and network-epoch identities to actual URLTest worker history and probe ordering in overlay.
 - [ ] Verify history integration CI, stable platform identity recognition if available, and GUI display/clear controls.

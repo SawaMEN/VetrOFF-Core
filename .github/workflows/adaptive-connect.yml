@@ -75,6 +75,15 @@ jobs:
           - name: Trojan TLS yamux over a local server
             mode: --adaptive-mux
             argument: trojan
+          - name: VLESS h2mux over a local server
+            mode: --adaptive-mux
+            argument: vless-h2mux
+          - name: VLESS smux over a local server
+            mode: --adaptive-mux
+            argument: vless-smux
+          - name: VLESS rmux over a local server
+            mode: --adaptive-mux
+            argument: vless-rmux
           - name: TCP connection budget over a local VLESS server
             mode: --adaptive-budget
           - name: DNS-over-TLS and HTTPS through a local VLESS tunnel

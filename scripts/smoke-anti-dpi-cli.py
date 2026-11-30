@@ -329,7 +329,7 @@ def wait_for_selector(proc, port, tag):
     raise RuntimeError(f"adaptive selector did not select {tag}")
 
 
-def adaptive_mux(binary, root, env, protocol, budget=False):
+def adaptive_mux(binary, root, env, protocol, mux_protocol, budget=False):
     with ExitStack() as sockets:
         ports = []
         for _ in range(3):
@@ -372,11 +372,13 @@ def adaptive_mux(binary, root, env, protocol, budget=False):
             "inbounds": [{"type": "mixed", "listen": "127.0.0.1", "listen_port": proxy_port}],
             "outbounds": [
                 {**path, "tag": "plain"},
-                {**path, "tag": "mux", "multiplex": {"enabled": True, "protocol": "yamux"}},
+                {**path, "tag": "mux", "multiplex": {"enabled": True, "protocol": mux_protocol}},
                 {"type": "selector", "tag": "adaptive", "outbounds": ["plain", "mux"], "default": "plain"},
             ],
             "experimental": {"clash_api": {"external_controller": f"127.0.0.1:{api_port}"}},
-            "route": {"final": "adaptive"},
+            "route": {"final": "adaptive", "rules": [
+                {"ip_cidr": ["198.18.0.2/32"], "action": "route", "outbound": "adaptive"},
+            ]} if budget else {"final": "adaptive"},
         })
         write_json(policy, {
             "version": 1, "enabled": True, "failureThreshold": 2, "recoveryThreshold": 1,
@@ -393,7 +395,7 @@ def adaptive_mux(binary, root, env, protocol, budget=False):
             with run_fixture_core(binary, root, env, client_config, "adaptive-client", flags) as client:
                 wait_for_selector(client, api_port, "plain")
                 if budget:
-                    verify_budget(proxy_port, origin.route_marker, root / "adaptive-client.log")
+                    verify_budget(proxy_port, server_port, origin.route_marker, root / "adaptive-client.log")
                     return
                 wait_for_marker(client, proxy_port, origin.route_marker, 10)
                 print(f"PASS: {protocol} server forwarded traffic with the plain profile", flush=True)
@@ -401,7 +403,7 @@ def adaptive_mux(binary, root, env, protocol, budget=False):
                 wait_for_selector(client, api_port, "mux")
                 wait_for_marker(client, proxy_port, origin.route_marker, 10)
                 wait_for_marker(client, proxy_port, origin.route_marker, 10)
-                print(f"PASS: adaptive selector verified and used {protocol} yamux", flush=True)
+                print(f"PASS: adaptive selector verified and used {protocol} {mux_protocol}", flush=True)
 
 
 class BudgetRouteHandler(RouteHandler):
@@ -436,11 +438,22 @@ def open_budget_stream(sockets, proxy_port, marker):
     return conn
 
 
-def verify_budget(proxy_port, marker, client_log):
+def tunnel_socket_count(server_port):
+    result = subprocess.run(
+        ["ss", "-Htn", "state", "established", f"dport = :{server_port}"],
+        check=True, capture_output=True, text=True, timeout=3,
+    )
+    return len(result.stdout.splitlines())
+
+
+def verify_budget(proxy_port, server_port, marker, client_log):
     # Keep all per-profile reservations active at once. Each connection has
     # already received its own origin response before opening the next one.
     with ExitStack() as sockets:
         held = [open_budget_stream(sockets, proxy_port, marker) for _ in range(32)]
+        peak = tunnel_socket_count(server_port)
+        if peak < len(held):
+            raise RuntimeError(f"only {peak} transport sockets for {len(held)} retained plain TCP streams")
         with ExitStack() as extra:
             try:
                 open_budget_stream(extra, proxy_port, marker)
@@ -467,6 +480,12 @@ def verify_budget(proxy_port, marker, client_log):
                     break
             time.sleep(0.1)
         check_budget_stream(held[-1], marker)
+    deadline = time.monotonic() + 5
+    while tunnel_socket_count(server_port):
+        if time.monotonic() >= deadline:
+            raise RuntimeError("transport sockets remained established after all streams closed")
+        time.sleep(0.1)
+    print(f"PASS: observed {peak} established transport sockets at saturation and zero after close", flush=True)
     print("PASS: the 33rd TCP stream was rejected, and closing one stream restored capacity", flush=True)
 
 
@@ -609,8 +628,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--shadowsocks", action="store_true", help="run the encrypted TCP round-trip test")
     mode.add_argument("--adaptive-failover", action="store_true", help="run the opted-in tunnel failover test")
-    mode.add_argument("--adaptive-mux", choices=("vless", "trojan"), nargs="?", const="vless",
-                      help="verify yamux over VLESS (default) or Trojan TLS")
+    mode.add_argument("--adaptive-mux", choices=("vless", "trojan", "vless-h2mux", "vless-smux", "vless-rmux"),
+                      nargs="?", const="vless", help="verify a local VLESS or Trojan multiplex profile")
     mode.add_argument("--adaptive-budget", action="store_true", help="verify the TCP budget over VLESS")
     mode.add_argument(
         "--adaptive-diagnostic", choices=("connectivity", "utls-chrome-auto", "utls-firefox-auto", "utls-safari-auto"),
@@ -635,7 +654,8 @@ def main():
                     if args.adaptive_diagnostic:
                         adaptive_diagnostic(binary, root, env, args.adaptive_diagnostic)
                     else:
-                        adaptive_mux(binary, root, env, args.adaptive_mux or "vless", budget=args.adaptive_budget)
+                        protocol, _, mux_protocol = (args.adaptive_mux or "vless").partition("-")
+                        adaptive_mux(binary, root, env, protocol, mux_protocol or "yamux", budget=args.adaptive_budget)
                 except Exception:
                     for log in sorted(root.glob("*.log")):
                         print(log.name)
