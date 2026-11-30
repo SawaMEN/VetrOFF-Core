@@ -9,7 +9,9 @@ import json
 import os
 from pathlib import Path
 import socket
+import socketserver
 import ssl
+import struct
 import subprocess
 import tempfile
 import threading
@@ -222,12 +224,13 @@ def wait_for_marker(proc, proxy_port, marker, timeout):
 
 
 @contextmanager
-def local_https_probe(root, env, handler=LocalHandler):
+def local_https_probe(root, env, handler=LocalHandler, names=()):
     cert = root / "probe.pem"
     key = root / "probe.key"
+    san = ",".join(["IP:127.0.0.1", *(f"DNS:{name}" for name in names)])
     subprocess.run([
         "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-        "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+        "-subj", "/CN=127.0.0.1", "-addext", f"subjectAltName={san}",
         "-keyout", str(key), "-out", str(cert),
     ], check=True, capture_output=True, timeout=10)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -467,6 +470,139 @@ def verify_budget(proxy_port, marker, client_log):
     print("PASS: the 33rd TCP stream was rejected, and closing one stream restored capacity", flush=True)
 
 
+DIAGNOSTIC_HOSTS = ("target.example.com", "control.example.com")
+DIAGNOSTIC_RESOLVER = "resolver.example.com"
+
+
+class DiagnosticHTTPSHandler(LocalHandler):
+    def do_HEAD(self):
+        if self.path != "/" or self.headers.get("Host") != DIAGNOSTIC_HOSTS[0]:
+            self.send_error(404)
+            return
+        self.send_response(204)
+        self.end_headers()
+
+
+class DiagnosticDNSHandler(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.request.settimeout(3)
+        length = self.rfile.read(2)
+        if len(length) != 2:
+            return
+        question = self.rfile.read(struct.unpack("!H", length)[0])
+
+        # This fixture only serves A/AAAA for its two certified names. A DNS
+        # request may include EDNS data, which we omit from the reply.
+        for host in DIAGNOSTIC_HOSTS:
+            qname = b"".join(bytes([len(label)]) + label.encode("ascii") for label in host.split("."))
+            qname += b"\x00"
+            end = 12 + len(qname)
+            if question[12:end].lower() == qname and len(question) >= end + 4:
+                record_type, record_class = struct.unpack_from("!HH", question, end)
+                if record_class != 1 or record_type not in (1, 28):
+                    return
+                answer = b""
+                if record_type == 1:
+                    answer = struct.pack("!HHHIH", 0xC00C, 1, 1, 60, 4) + socket.inet_aton("1.0.0.1")
+                response = question[:2] + struct.pack("!HHHHH", 0x8180, 1, bool(answer), 0, 0)
+                response += question[12:end + 4] + answer
+                self.wfile.write(struct.pack("!H", len(response)) + response)
+                return
+
+
+def verify_diagnostic_report(report, scenario):
+    if report.get("version") != 1 or report.get("scope") != "client-tunnel":
+        raise RuntimeError(f"unexpected diagnostic report version or scope: {report}")
+    if scenario == "connectivity":
+        if report.get("kind") != "connectivity" or not report.get("complete"):
+            raise RuntimeError(f"missing completed connectivity report: {report}")
+        ipv4, ipv6 = report["families"]
+        address, = ipv4["addresses"]
+        if (ipv4["family"], ipv4["dns"]["outcome"], ipv4["resolved"]) != ("ip4", "ok", 1):
+            raise RuntimeError(f"unexpected DNS A result: {ipv4}")
+        if (ipv6["family"], ipv6["dns"]["outcome"], ipv6["addresses"]) != ("ip6", "no-address", []):
+            raise RuntimeError(f"unexpected DNS AAAA result: {ipv6}")
+        if address["ip"] != "1.0.0.1" or address.get("httpStatus") != 204:
+            raise RuntimeError(f"unexpected pinned HTTPS response: {address}")
+        if any(address[stage]["outcome"] != "ok" for stage in ("tcp", "tls", "http")):
+            raise RuntimeError(f"failed to reach the local HTTPS origin through the tunnel: {address}")
+        return
+    if (report.get("fingerprint"), report.get("evidence"), report.get("ip")) != (scenario, "no-signal", "1.0.0.1"):
+        raise RuntimeError(f"unexpected TLS diagnostic result: {report}")
+    baseline, burst, control = report["baseline"], report["burst"], report["control"]
+    if len(baseline) != 2 or len(burst) != 4 or any(
+        sample["stage"] != "tls" or sample["outcome"] != "ok" for sample in [*baseline, *burst, control]
+    ):
+        raise RuntimeError(f"missing verified TLS handshakes: {report}")
+
+
+def adaptive_diagnostic(binary, root, env, scenario):
+    with local_https_probe(root, env, DiagnosticHTTPSHandler, (*DIAGNOSTIC_HOSTS, DIAGNOSTIC_RESOLVER)), ExitStack() as stack:
+        dns = stack.enter_context(socketserver.ThreadingTCPServer(("127.0.0.1", 0), DiagnosticDNSHandler))
+        dns_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        dns_context.load_cert_chain(root / "probe.pem", root / "probe.key")
+        dns.socket = dns_context.wrap_socket(dns.socket, server_side=True, do_handshake_on_connect=False)
+        stack.enter_context(serve(dns))
+        port = free_port()
+        user = {"uuid": str(uuid.uuid4())}
+        server_config = root / "diagnostic-server.json"
+        client_config = root / "diagnostic-client.json"
+        policy = root / "policy.json"
+        report_path = root / "diagnostic-report.json"
+        write_json(server_config, {
+            "inbounds": [{"type": "vless", "listen": "127.0.0.1", "listen_port": port, "users": [user]}],
+            "outbounds": [{"type": "direct", "tag": "direct"}],
+            # The synthetic public destinations are intercepted inside the
+            # private namespace and forwarded to the test-owned servers.
+            "route": {"final": "direct", "rules": [
+                {"ip_cidr": ["1.1.1.1/32"], "port": [853], "action": "route", "outbound": "direct",
+                 "override_address": "127.0.0.1", "override_port": dns.server_address[1]},
+                {"ip_cidr": ["1.0.0.1/32"], "port": [443], "action": "route", "outbound": "direct",
+                 "override_address": "127.0.0.1", "override_port": 443},
+            ]},
+        })
+        path = {"type": "vless", "server": "127.0.0.1", "server_port": port, "network": "tcp", **user}
+        write_json(client_config, {
+            "outbounds": [
+                {**path, "tag": "primary"}, {**path, "tag": "backup"},
+                {"type": "selector", "tag": "adaptive", "outbounds": ["primary", "backup"], "default": "primary"},
+            ],
+            "route": {"final": "adaptive"},
+        })
+        write_json(policy, {
+            "version": 1, "enabled": True, "failureThreshold": 2, "recoveryThreshold": 1,
+            "cooldownSeconds": 0, "maxAgeSeconds": 90, "failback": False,
+        })
+        flags = [
+            "--anti-dpi-policy", str(policy), "--anti-dpi-selector", "adaptive",
+            "--anti-dpi-probe-url", "https://127.0.0.1/health", "--anti-dpi-interval", "15s",
+            "--anti-dpi-diagnostic-scope", "tunnel", "--anti-dpi-diagnostic-consent",
+            "--anti-dpi-diagnostic-host", DIAGNOSTIC_HOSTS[0],
+            "--anti-dpi-diagnostic-dns-ip", "1.1.1.1", "--anti-dpi-diagnostic-dns-name", DIAGNOSTIC_RESOLVER,
+            "--anti-dpi-diagnostic-output", str(report_path),
+        ]
+        if scenario == "connectivity":
+            flags += ["--anti-dpi-diagnostic", "connectivity"]
+        else:
+            flags += [
+                "--anti-dpi-diagnostic", "siberian", "--anti-dpi-diagnostic-control", DIAGNOSTIC_HOSTS[1],
+                "--anti-dpi-diagnostic-fingerprint", scenario,
+            ]
+        server = stack.enter_context(run_fixture_core(binary, root, env, server_config, "diagnostic-server"))
+        wait_for_listener(server, port)
+        client = stack.enter_context(run_fixture_core(binary, root, env, client_config, "diagnostic-client", flags))
+        deadline = time.monotonic() + 38
+        log = root / "diagnostic-client.log"
+        while "diagnostic report saved" not in log.read_text(errors="replace"):
+            if client.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("diagnostic report was not completed")
+            time.sleep(0.1)
+        verify_diagnostic_report(json.loads(report_path.read_text(encoding="utf-8")), scenario)
+        if report_path.stat().st_mode & 0o077:
+            raise RuntimeError("diagnostic report is accessible to other users")
+        print(f"PASS: {scenario} verified certificate and pinned transport through the VLESS tunnel", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -476,6 +612,10 @@ def main():
     mode.add_argument("--adaptive-mux", choices=("vless", "trojan"), nargs="?", const="vless",
                       help="verify yamux over VLESS (default) or Trojan TLS")
     mode.add_argument("--adaptive-budget", action="store_true", help="verify the TCP budget over VLESS")
+    mode.add_argument(
+        "--adaptive-diagnostic", choices=("connectivity", "utls-chrome-auto", "utls-firefox-auto", "utls-safari-auto"),
+        help="verify tunnel-bound diagnostics against a local TLS service",
+    )
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="vetroff-cli-smoke-") as work:
@@ -485,14 +625,17 @@ def main():
             directory = root / key.lower()
             directory.mkdir()
             env[key] = str(directory)
-        if args.adaptive_failover or args.adaptive_mux or args.adaptive_budget:
+        if args.adaptive_failover or args.adaptive_mux or args.adaptive_budget or args.adaptive_diagnostic:
             if os.path.samefile("/proc/self/ns/net", "/proc/1/ns/net"):
                 parser.error("the adaptive fixture requires a private network namespace")
             if args.adaptive_failover:
                 adaptive_failover(binary, root, env)
             else:
                 try:
-                    adaptive_mux(binary, root, env, args.adaptive_mux or "vless", budget=args.adaptive_budget)
+                    if args.adaptive_diagnostic:
+                        adaptive_diagnostic(binary, root, env, args.adaptive_diagnostic)
+                    else:
+                        adaptive_mux(binary, root, env, args.adaptive_mux or "vless", budget=args.adaptive_budget)
                 except Exception:
                     for log in sorted(root.glob("*.log")):
                         print(log.name)

@@ -74,6 +74,18 @@ jobs:
             argument: trojan
           - name: TCP connection budget over a local VLESS server
             mode: --adaptive-budget
+          - name: DNS-over-TLS and HTTPS through a local VLESS tunnel
+            mode: --adaptive-diagnostic
+            argument: connectivity
+          - name: Chrome uTLS through a local VLESS tunnel
+            mode: --adaptive-diagnostic
+            argument: utls-chrome-auto
+          - name: Firefox uTLS through a local VLESS tunnel
+            mode: --adaptive-diagnostic
+            argument: utls-firefox-auto
+          - name: Safari uTLS through a local VLESS tunnel
+            mode: --adaptive-diagnostic
+            argument: utls-safari-auto
     steps:
       - uses: actions/checkout@v4
         with:
