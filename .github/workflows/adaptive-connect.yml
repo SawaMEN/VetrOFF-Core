@@ -89,6 +89,9 @@ jobs:
           - name: DNS-over-TLS and HTTPS through a local VLESS tunnel
             mode: --adaptive-diagnostic
             argument: connectivity
+          - name: Dual-stack diagnostic destinations through a local VLESS tunnel
+            mode: --adaptive-diagnostic
+            argument: connectivity-dual-stack
           - name: Chrome uTLS through a local VLESS tunnel
             mode: --adaptive-diagnostic
             argument: utls-chrome-auto

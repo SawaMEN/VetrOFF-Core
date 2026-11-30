@@ -48,6 +48,7 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
 - [x] Add explicit single-address TCP/TLS/HTTPS diagnosis without DNS resolution, with separate report kind.
 - [x] Add single-address report import in 3x-ui Anti-DPI.
 - [ ] Review additional DPI-CH-specific tests and validate real network behavior.
+  The [coverage review](migration/adaptive-connect/README.md#dpi-ch-coverage-review) records the additional upstream checks and the limits of local validation. The dual-stack fixture now exercises pinned IPv4 and IPv6 destinations through a local VLESS server.
 - [x] Add opt-in Adaptive MUX policy for validated preconfigured TCP profiles.
 - [x] Add opt-in CLI typed profile comparison and live MUX state validation to the selector owner for plain VLESS/Trojan TCP pairs.
 - [ ] Confirm integrated MUX tests and real compatible server behavior; review additional transports.

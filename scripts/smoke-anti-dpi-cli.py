@@ -491,6 +491,7 @@ def verify_budget(proxy_port, server_port, marker, client_log):
 
 DIAGNOSTIC_HOSTS = ("target.example.com", "control.example.com")
 DIAGNOSTIC_RESOLVER = "resolver.example.com"
+DIAGNOSTIC_IPV6 = "2606:4700:4700::1111"
 
 
 class DiagnosticHTTPSHandler(LocalHandler):
@@ -523,6 +524,9 @@ class DiagnosticDNSHandler(socketserver.StreamRequestHandler):
                 answer = b""
                 if record_type == 1:
                     answer = struct.pack("!HHHIH", 0xC00C, 1, 1, 60, 4) + socket.inet_aton("1.0.0.1")
+                elif self.server.dual_stack:
+                    answer = struct.pack("!HHHIH", 0xC00C, 28, 1, 60, 16)
+                    answer += socket.inet_pton(socket.AF_INET6, DIAGNOSTIC_IPV6)
                 response = question[:2] + struct.pack("!HHHHH", 0x8180, 1, bool(answer), 0, 0)
                 response += question[12:end + 4] + answer
                 self.wfile.write(struct.pack("!H", len(response)) + response)
@@ -532,19 +536,25 @@ class DiagnosticDNSHandler(socketserver.StreamRequestHandler):
 def verify_diagnostic_report(report, scenario):
     if report.get("version") != 1 or report.get("scope") != "client-tunnel":
         raise RuntimeError(f"unexpected diagnostic report version or scope: {report}")
-    if scenario == "connectivity":
+    if scenario in ("connectivity", "connectivity-dual-stack"):
         if report.get("kind") != "connectivity" or not report.get("complete"):
             raise RuntimeError(f"missing completed connectivity report: {report}")
         ipv4, ipv6 = report["families"]
-        address, = ipv4["addresses"]
-        if (ipv4["family"], ipv4["dns"]["outcome"], ipv4["resolved"]) != ("ip4", "ok", 1):
-            raise RuntimeError(f"unexpected DNS A result: {ipv4}")
-        if (ipv6["family"], ipv6["dns"]["outcome"], ipv6["addresses"]) != ("ip6", "no-address", []):
-            raise RuntimeError(f"unexpected DNS AAAA result: {ipv6}")
-        if address["ip"] != "1.0.0.1" or address.get("httpStatus") != 204:
-            raise RuntimeError(f"unexpected pinned HTTPS response: {address}")
-        if any(address[stage]["outcome"] != "ok" for stage in ("tcp", "tls", "http")):
-            raise RuntimeError(f"failed to reach the local HTTPS origin through the tunnel: {address}")
+        if (ipv4["family"], ipv6["family"]) != ("ip4", "ip6"):
+            raise RuntimeError(f"unexpected DNS families: {report['families']}")
+        expected = [(ipv4, "1.0.0.1")]
+        if scenario == "connectivity-dual-stack":
+            expected.append((ipv6, DIAGNOSTIC_IPV6))
+        elif (ipv6["dns"]["outcome"], ipv6["addresses"]) != ("no-address", []):
+            raise RuntimeError(f"unexpected empty DNS AAAA result: {ipv6}")
+        for family, ip in expected:
+            if (family["dns"]["outcome"], family["resolved"]) != ("ok", 1):
+                raise RuntimeError(f"unexpected DNS result: {family}")
+            address, = family["addresses"]
+            if address["ip"] != ip or address.get("httpStatus") != 204:
+                raise RuntimeError(f"unexpected pinned HTTPS response: {address}")
+            if any(address[stage]["outcome"] != "ok" for stage in ("tcp", "tls", "http")):
+                raise RuntimeError(f"failed to reach the local HTTPS origin through the tunnel: {address}")
         return
     if (report.get("fingerprint"), report.get("evidence"), report.get("ip")) != (scenario, "no-signal", "1.0.0.1"):
         raise RuntimeError(f"unexpected TLS diagnostic result: {report}")
@@ -558,6 +568,7 @@ def verify_diagnostic_report(report, scenario):
 def adaptive_diagnostic(binary, root, env, scenario):
     with local_https_probe(root, env, DiagnosticHTTPSHandler, (*DIAGNOSTIC_HOSTS, DIAGNOSTIC_RESOLVER)), ExitStack() as stack:
         dns = stack.enter_context(socketserver.ThreadingTCPServer(("127.0.0.1", 0), DiagnosticDNSHandler))
+        dns.dual_stack = scenario == "connectivity-dual-stack"
         dns_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         dns_context.load_cert_chain(root / "probe.pem", root / "probe.key")
         dns.socket = dns_context.wrap_socket(dns.socket, server_side=True, do_handshake_on_connect=False)
@@ -576,7 +587,7 @@ def adaptive_diagnostic(binary, root, env, scenario):
             "route": {"final": "direct", "rules": [
                 {"ip_cidr": ["1.1.1.1/32"], "port": [853], "action": "route", "outbound": "direct",
                  "override_address": "127.0.0.1", "override_port": dns.server_address[1]},
-                {"ip_cidr": ["1.0.0.1/32"], "port": [443], "action": "route", "outbound": "direct",
+                {"ip_cidr": ["1.0.0.1/32", f"{DIAGNOSTIC_IPV6}/128"], "port": [443], "action": "route", "outbound": "direct",
                  "override_address": "127.0.0.1", "override_port": 443},
             ]},
         })
@@ -600,7 +611,7 @@ def adaptive_diagnostic(binary, root, env, scenario):
             "--anti-dpi-diagnostic-dns-ip", "1.1.1.1", "--anti-dpi-diagnostic-dns-name", DIAGNOSTIC_RESOLVER,
             "--anti-dpi-diagnostic-output", str(report_path),
         ]
-        if scenario == "connectivity":
+        if scenario in ("connectivity", "connectivity-dual-stack"):
             flags += ["--anti-dpi-diagnostic", "connectivity"]
         else:
             flags += [
@@ -632,7 +643,8 @@ def main():
                       nargs="?", const="vless", help="verify a local VLESS or Trojan multiplex profile")
     mode.add_argument("--adaptive-budget", action="store_true", help="verify the TCP budget over VLESS")
     mode.add_argument(
-        "--adaptive-diagnostic", choices=("connectivity", "utls-chrome-auto", "utls-firefox-auto", "utls-safari-auto"),
+        "--adaptive-diagnostic",
+        choices=("connectivity", "connectivity-dual-stack", "utls-chrome-auto", "utls-firefox-auto", "utls-safari-auto"),
         help="verify tunnel-bound diagnostics against a local TLS service",
     )
     args = parser.parse_args()

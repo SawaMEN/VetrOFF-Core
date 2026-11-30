@@ -175,3 +175,21 @@ commit. Android verifies the session API in the AAR's Java classes. macOS
 checks the framework architecture and the generated declarations. The
 standard SDKs and the Android/macOS settings screens still use their
 existing integration.
+
+## DPI-CH coverage review
+
+The reference is the [DPI-CH documentation at `bb1c3ef`](https://github.com/hyperion-cs/dpi-checkers/blob/bb1c3efbaf2fe7410a95d982555dc6cd986ea318/ru/dpi-ch/docs/README.md).
+
+| DPI-CH area | VetrOFF-Core coverage |
+| --- | --- |
+| Webhost reachability | An operator-supplied hostname is checked through authenticated DNS, pinned TCP, TLS and HTTPS HEAD. Local VLESS CI includes an empty AAAA response and a separate case with both IPv4 and IPv6 destinations. |
+| TLS comparison | Local CI checks the target and the control with each supported uTLS profile. Field comparisons require owned endpoints with normal certificate validation and a shared address. |
+| DNS spoofing, resolver hijacking and DoH | The diagnostic authenticates one configured DoT resolver and validates question and answer ownership. Comparing multiple resolver transports is outside the current diagnostic. |
+| Public network identity, subnet-wide classification and transfer-size or throughput checks | Reviewed as separate measurements. The current report has no observations about these categories. |
+
+For field acceptance, run the same diagnostic revision against the same
+owned endpoints on the explicitly selected physical path and through the
+VPN. Record scope, IP family, and the first stage that differs. Keep an
+unmeasured family or failed control separate from a measured endpoint
+failure. The isolated CI transport uses synthetic destination addresses
+and validates routing and report semantics inside the namespace.
