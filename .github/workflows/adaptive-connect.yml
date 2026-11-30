@@ -165,7 +165,7 @@ jobs:
           javap -classpath "$RUNNER_TEMP/adaptive-classes.jar" com.hiddify.core.mobile.Mobile > "$RUNNER_TEMP/adaptive-mobile-api"
           javap -classpath "$RUNNER_TEMP/adaptive-classes.jar" com.hiddify.core.mobile.AdaptiveSession > "$RUNNER_TEMP/adaptive-session-api"
           grep -F ' attachAdaptiveConnect(' "$RUNNER_TEMP/adaptive-mobile-api"
-          for method in select resume stateJSON clearHistory close; do
+          for method in select resume stateJSON clearHistory checkConnectivityJSON close; do
             grep -Fi " $method(" "$RUNNER_TEMP/adaptive-session-api"
           done
           unzip -Z1 "$out/hiddify-core.aar" | grep -E '^jni/arm64-v8a/.+\.so$'
@@ -217,6 +217,7 @@ jobs:
           test "$(xcrun lipo -archs "$fw/HiddifyCore")" = arm64
           grep -F 'MobileAttachAdaptiveConnect' "$fw"/Headers/*.h
           grep -F 'MobileAdaptiveSession' "$fw"/Headers/*.h
+          grep -F 'checkConnectivityJSON' "$fw"/Headers/*.h
           ditto -c -k --keepParent "$framework" "$out/HiddifyCore-macos-arm64.xcframework.zip"
           cd "$out"
           shasum -a 256 HiddifyCore-macos-arm64.xcframework.zip prepared-sources.lock overlay-revision > SHA256SUMS
@@ -297,7 +298,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: SawaMEN/hiddify-app
-          ref: 761f4753c13ad737e3af01f2e94f2dae22c5d916
+          ref: f250e69bd2b6e8cccf9cfdf00ae4da00f8d76711
           path: adaptive-app
           persist-credentials: false
       - uses: actions/download-artifact@v4

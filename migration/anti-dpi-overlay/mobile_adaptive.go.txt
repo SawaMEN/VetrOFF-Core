@@ -22,5 +22,8 @@ func (s *AdaptiveSession) Resume() error           { return s.session.Resume() }
 func (s *AdaptiveSession) StateJSON() (string, error) {
 	return s.session.StateJSON()
 }
+func (s *AdaptiveSession) CheckConnectivityJSON(host, resolverIP, resolverName string, consent bool) (string, error) {
+	return s.session.CheckConnectivityJSON(host, resolverIP, resolverName, consent)
+}
 func (s *AdaptiveSession) ClearHistory() error { return s.session.ClearHistory() }
 func (s *AdaptiveSession) Close()              { s.session.Close() }

@@ -162,6 +162,14 @@ waits for the worker to stop; call it off the UI thread. Closing the Core
 instance also cancels the worker. Establish a new attachment if the instance
 or selector was replaced during reload.
 
+`CheckConnectivityJSON(host, resolverIP, resolverName, consent)` runs the
+same v1 tunnel-scoped connectivity diagnostic used by the CLI. Call it
+off the UI thread after explicit consent with a locally supplied owned
+hostname and a pinned DoT resolver. It returns JSON for display or a
+user-selected file. A partial result contains `complete: false`; if no
+report could be collected, the binding returns an error. A running probe,
+the shared diagnostic cooldown or a closed session can prevent a run.
+
 After the experimental integration job passes, the Adaptive Connect
 workflow builds native SDKs from the same overlay revision.
 

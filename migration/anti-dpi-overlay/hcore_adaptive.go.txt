@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -130,6 +131,35 @@ func (s *NativeAdaptiveSession) ClearHistory() error {
 	}
 	s.selector.ClearAdaptiveHistory()
 	return nil
+}
+
+// CheckConnectivityJSON runs an operator-requested tunnel-path diagnostic.
+// The caller owns the UI and any decision to save or share the JSON report.
+func (s *NativeAdaptiveSession) CheckConnectivityJSON(host, resolverIP, resolverName string, consent bool) (string, error) {
+	if !consent {
+		return "", errors.New("explicit diagnostic consent required")
+	}
+	ip, err := netip.ParseAddr(resolverIP)
+	if err != nil {
+		return "", errors.New("invalid diagnostic resolver address")
+	}
+	nativeAdaptiveMu.Lock()
+	active := s.active()
+	nativeAdaptiveMu.Unlock()
+	if !active {
+		return "", ac.ErrControllerInactive
+	}
+	resolver := group.AdaptiveDNSResolver{IP: ip, ServerName: resolverName}
+	// A network operation must not hold the native lock. Closing this
+	// session cancels the diagnostic through the attachment context.
+	report, err := s.selector.AdaptiveConnectivity(s.ctx, resolver, ac.ConnectivityRequest{
+		Host: host, Consent: true,
+	})
+	if err != nil && report.Version == 0 {
+		return "", err
+	}
+	data, err := json.Marshal(report)
+	return string(data), err
 }
 
 func (s *NativeAdaptiveSession) StateJSON() (string, error) {

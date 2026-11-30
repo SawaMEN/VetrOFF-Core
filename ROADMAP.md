@@ -44,19 +44,19 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
 - [x] Add explicit one-shot diagnostic CLI and local v1 JSON report export candidate.
 - [x] Add explicitly selected diagnostic-only uTLS browser presets to the existing Siberian-style report contract.
 - [ ] Verify physical socket binding on real hardware, additional platforms, GUI report export, real tunnel DNS/socket behavior and live uTLS profile handshakes.
-  [Authenticated DNS-over-TLS, pinned HTTPS and Chrome, Firefox and Safari uTLS handshakes passed through a local VLESS server](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46356906131). Real hardware and GUI export remain open.
+  [Authenticated DNS-over-TLS, dual-stack pinned HTTPS and Chrome, Firefox and Safari uTLS handshakes passed through a local VLESS server](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46358668073). A native API now returns the connectivity report for the GUI. File export and physical test results remain open.
 - [x] Add explicit single-address TCP/TLS/HTTPS diagnosis without DNS resolution, with separate report kind.
 - [x] Add single-address report import in 3x-ui Anti-DPI.
 - [ ] Review additional DPI-CH-specific tests and validate real network behavior.
   The [coverage review](migration/adaptive-connect/README.md#dpi-ch-coverage-review) records the additional upstream checks and the limits of local validation. The dual-stack fixture now exercises pinned IPv4 and IPv6 destinations through a local VLESS server.
 - [x] Add opt-in Adaptive MUX policy for validated preconfigured TCP profiles.
 - [x] Add opt-in CLI typed profile comparison and live MUX state validation to the selector owner for plain VLESS/Trojan TCP pairs.
-- [ ] Confirm integrated MUX tests and real compatible server behavior; review additional transports.
-  [VLESS and Trojan TLS with yamux passed against local sing-box servers](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46356906131). The remaining allowlisted VLESS MUX protocols (`h2mux`, `smux` and `rmux`) now have distinct jobs. Compatibility requires the server to implement sing-mux for the selected protocol.
+- [x] Confirm integrated MUX tests and compatible server behavior for reviewed transports.
+  [VLESS with yamux, h2mux, smux and rmux, plus Trojan TLS with yamux](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46358668073), passed against local sing-box servers. The reviewed bridge supports plain TCP with sing-mux-compatible peers.
 - [x] Add opt-in logical connection budget candidate with race-safe reservations.
 - [x] Wire optional logical TCP budget into Selector dial/close and interrupt lifecycle in overlay.
 - [ ] Verify integrated budget tests, real transport resource usage and broader routing coverage.
-  Lease cleanup and network-reset integration tests pass. The [32-connection VLESS test](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46356906131/job/141644870387) found that the router dialed the resolved leaf directly. Routed TCP now uses the opted-in selector for the dial while preserving the resolved chain for tracking. The fixture now covers an explicit route rule and checks established transport sockets at capacity and after close.
+  [Lease cleanup, network reset and the 32-connection limit and recovery through VLESS passed](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46358286223/job/141649665727). The socket measurement fixture now uses two plain profiles so an idle MUX session cannot mask data socket cleanup. The updated socket assertion still needs a CI result.
 - [x] Add bounded opt-in in-memory availability history and probe ordering candidate.
 - [x] Bind random attachment/profile and network-epoch identities to actual URLTest worker history and probe ordering in overlay.
 - [ ] Verify history integration CI, stable platform identity recognition if available, and GUI display/clear controls.

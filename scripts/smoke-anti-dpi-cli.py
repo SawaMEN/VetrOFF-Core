@@ -368,12 +368,15 @@ def adaptive_mux(binary, root, env, protocol, mux_protocol, budget=False):
         })
         path = {"type": protocol, "server": "127.0.0.1", "server_port": server_port,
                 **user, **client_options}
+        alternate = {**path, "tag": "backup" if budget else "mux"}
+        if not budget:
+            alternate["multiplex"] = {"enabled": True, "protocol": mux_protocol}
         write_json(client_config, {
             "inbounds": [{"type": "mixed", "listen": "127.0.0.1", "listen_port": proxy_port}],
             "outbounds": [
                 {**path, "tag": "plain"},
-                {**path, "tag": "mux", "multiplex": {"enabled": True, "protocol": mux_protocol}},
-                {"type": "selector", "tag": "adaptive", "outbounds": ["plain", "mux"], "default": "plain"},
+                alternate,
+                {"type": "selector", "tag": "adaptive", "outbounds": ["plain", alternate["tag"]], "default": "plain"},
             ],
             "experimental": {"clash_api": {"external_controller": f"127.0.0.1:{api_port}"}},
             "route": {"final": "adaptive", "rules": [
