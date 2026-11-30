@@ -56,7 +56,7 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
 - [x] Add bounded opt-in in-memory availability history and probe ordering candidate.
 - [x] Bind random attachment/profile and network-epoch identities to actual URLTest worker history and probe ordering in overlay.
 - [ ] Verify history integration CI, stable platform identity recognition if available, and GUI display/clear controls.
-  The experimental macOS client provides session-local history display and clearing. Device verification, Android controls and platform identity review remain open.
+  The experimental Android and macOS clients provide session-local history display and clearing. Device verification and platform identity review remain open.
 - [x] Compose Adaptive Connect, MUX, pool and history into one lifecycle controller candidate.
 - [x] Add a disposable prepared-tree bridge for the actual plain TCP-only Selector, guarded manual selection and integration CI.
 - [x] Add explicit context-bound fresh URLTest leaf worker bridge in the prepared-tree overlay.

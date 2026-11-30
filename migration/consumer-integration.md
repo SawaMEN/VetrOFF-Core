@@ -64,6 +64,11 @@ before stopping Core. The workflow archive is unsigned. Real tunnel
 validation requires a provisioned host and extension with the existing
 Network Extension and shared Keychain entitlements.
 
+Both experimental clients provide a separate availability-history switch.
+Android exposes refresh and clear actions in the Adaptive Connect settings.
+macOS exposes them in Diagnostics through the Network Extension message
+channel. History is held in memory for the current tunnel instance.
+
 On both platforms, enable Adaptive Connect with a compatible TCP-only
 selector and an owned HTTPS 204 endpoint. For device acceptance, verify
 traffic via the initial tunnel, then stop that tunnel and verify traffic via
