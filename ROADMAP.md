@@ -48,15 +48,15 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
 - [x] Add opt-in Adaptive MUX policy for validated preconfigured TCP profiles.
 - [x] Add opt-in CLI typed profile comparison and live MUX state validation to the selector owner for plain VLESS/Trojan TCP pairs.
 - [ ] Confirm integrated MUX tests and real compatible server behavior; review additional transports.
-  CI requires an explicit pass from the live-selector MUX fixture. A compatible server and additional transports remain separate from this fixture.
+  [VLESS with yamux passed against a local server](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46354499372/job/141637195374). The Trojan TLS variant now runs independently in CI. Testing third-party server implementations is still open.
 - [x] Add opt-in logical connection budget candidate with race-safe reservations.
 - [x] Wire optional logical TCP budget into Selector dial/close and interrupt lifecycle in overlay.
 - [ ] Verify integrated budget tests, real transport resource usage and broader routing coverage.
-  CI requires explicit passes for the real-dial lease cleanup and network-reset tests. Transport resource measurements and broader routing coverage remain open.
+  CI requires the real-dial lease cleanup and network-reset tests and now exercises 32 retained TCP streams through a local VLESS server, admission at capacity and admission after a close. Physical transport resource measurements and broader routing coverage remain open.
 - [x] Add bounded opt-in in-memory availability history and probe ordering candidate.
 - [x] Bind random attachment/profile and network-epoch identities to actual URLTest worker history and probe ordering in overlay.
 - [ ] Verify history integration CI, stable platform identity recognition if available, and GUI display/clear controls.
-  The experimental Android and macOS clients provide session-local history display and clearing. Device verification and platform identity review remain open.
+  The experimental Android and macOS clients provide session-local history display and clearing. The [device acceptance procedure](migration/consumer-integration.md#adaptive-connect-device-acceptance) records history isolation across tunnel restarts and checks the VPN lifecycle. Real-device results and platform identity review remain open.
 - [x] Compose Adaptive Connect, MUX, pool and history into one lifecycle controller candidate.
 - [x] Add a disposable prepared-tree bridge for the actual plain TCP-only Selector, guarded manual selection and integration CI.
 - [x] Add explicit context-bound fresh URLTest leaf worker bridge in the prepared-tree overlay.

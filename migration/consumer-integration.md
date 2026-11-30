@@ -69,10 +69,22 @@ Android exposes refresh and clear actions in the Adaptive Connect settings.
 macOS exposes them in Diagnostics through the Network Extension message
 channel. History is held in memory for the current tunnel instance.
 
-On both platforms, enable Adaptive Connect with a compatible TCP-only
-selector and an owned HTTPS 204 endpoint. For device acceptance, verify
-traffic via the initial tunnel, then stop that tunnel and verify traffic via
-the backup. Switch Wi-Fi or Ethernet while connected, stop the VPN, and
-check that the interface and routes are gone. Exercise existing TCP flows
-separately from new connections. Record platform, app/core revision and
-observed result without including the profile, key or probe URL.
+### Adaptive Connect device acceptance
+
+Use the APK or macOS app and PacketTunnel from the same experimental
+workflow run. Record the installed platform version, app and core
+revisions, and the workflow URL. On macOS use a signed and provisioned
+build with the entitlements described above.
+
+Configure a compatible TCP-only selector with two owned test tunnels and
+an owned HTTPS 204 endpoint. Run each check on Android ARM64 and macOS
+ARM64. Record a pass, fail or untested result with the observed behavior.
+Omit profile URLs, probe URLs, device network identifiers and credentials.
+
+| Check | Procedure and expected result |
+| --- | --- |
+| History opt-in | With history disabled, start the VPN and refresh the history UI. No observations appear. Enable history, start a new tunnel instance, and refresh after fresh probes. Observations appear for the current session. |
+| History clearing | Clear history with the tunnel running and refresh promptly. Pre-clear observations disappear. Observations collected by later probes can appear again. |
+| Tunnel failover | Confirm traffic via the initial tunnel. Stop that owned server and confirm that a new connection reaches the backup. Record the behavior of a connection opened before the failure separately. |
+| Network change | Switch between available Wi-Fi, Ethernet or mobile data while connected. Confirm that fresh connections and fresh observations use the new path. Record any stale observation counted as a fresh result. |
+| Tunnel restart | Stop the VPN and verify removal of its interface and routes. Start a new tunnel instance and confirm that observations from the previous session are absent. Record results before new probes can repopulate the view. |

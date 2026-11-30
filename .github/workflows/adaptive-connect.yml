@@ -57,11 +57,23 @@ jobs:
           if-no-files-found: error
           retention-days: 21
 
-  mux-interoperability:
-    name: VLESS yamux over a local server
+  local-tcp:
+    name: ${{ matrix.case.name }}
     needs: integration
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        case:
+          - name: VLESS yamux over a local server
+            mode: --adaptive-mux
+            argument: vless
+          - name: Trojan TLS yamux over a local server
+            mode: --adaptive-mux
+            argument: trojan
+          - name: TCP connection budget over a local VLESS server
+            mode: --adaptive-budget
     steps:
       - uses: actions/checkout@v4
         with:
@@ -70,12 +82,17 @@ jobs:
         with:
           name: vetroff-core-anti-dpi-linux-amd64-${{ github.sha }}
           path: adaptive-cli
-      - name: Verify VLESS yamux selection and traffic
+      - name: Verify local TCP behavior
+        env:
+          MODE: ${{ matrix.case.mode }}
+          ARGUMENT: ${{ matrix.case.argument }}
         run: |
           set -euo pipefail
           (cd adaptive-cli && sha256sum -c SHA256SUMS)
           chmod +x adaptive-cli/vetroff-core-anti-dpi-linux-amd64
-          sudo unshare --net -- bash -c 'ip link set lo up && exec python3 scripts/smoke-anti-dpi-cli.py --adaptive-mux "$1"' _ adaptive-cli/vetroff-core-anti-dpi-linux-amd64
+          args=("$MODE")
+          if [[ -n "$ARGUMENT" ]]; then args+=("$ARGUMENT"); fi
+          sudo unshare --net -- bash -c 'ip link set lo up && exec python3 scripts/smoke-anti-dpi-cli.py "$@"' _ adaptive-cli/vetroff-core-anti-dpi-linux-amd64 "${args[@]}"
 
   android-sdk:
     needs: integration
@@ -272,7 +289,7 @@ jobs:
           brew install xcodegen
           VETROFF_ADAPTIVE_CORE=1 bash macos/scripts/generate-xcode-project.sh
           xcodebuild -project macos/VetrOFF.xcodeproj -scheme VetrOFF -configuration Debug \
-            -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/adaptive-build" \
+            -destination 'platform=macOS,arch=arm64' -derivedDataPath "$RUNNER_TEMP/adaptive-build" \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=NO ENABLE_DEBUG_DYLIB=NO CODE_SIGNING_ALLOWED=NO \
             -only-testing:VetrOFFTests/AdaptiveHistoryProtocolTests test
           app="$RUNNER_TEMP/adaptive-build/Build/Products/Debug/VetrOFF.app"

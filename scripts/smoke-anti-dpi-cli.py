@@ -326,8 +326,7 @@ def wait_for_selector(proc, port, tag):
     raise RuntimeError(f"adaptive selector did not select {tag}")
 
 
-def adaptive_mux(binary, root, env):
-    user_id = str(uuid.uuid4())
+def adaptive_mux(binary, root, env, protocol, budget=False):
     with ExitStack() as sockets:
         ports = []
         for _ in range(3):
@@ -338,20 +337,34 @@ def adaptive_mux(binary, root, env):
     server_config, client_config, policy = (root / name for name in
                                             ("server.json", "client.json", "policy.json"))
     with local_https_probe(root, env, MuxProbeHandler) as probe, serve(
-        http.server.ThreadingHTTPServer(("127.0.0.1", 0), RouteHandler)
+        http.server.ThreadingHTTPServer(("127.0.0.1", 0), BudgetRouteHandler if budget else RouteHandler)
     ) as origin:
-        origin.route_marker = b"vless-echo"
+        origin.route_marker = f"{protocol}-echo".encode()
+        user_id = str(uuid.uuid4())
+        user = {"uuid": user_id}
+        server_options = {}
+        client_options = {"network": "tcp"}
+        if protocol == "trojan":
+            user = {"password": user_id}
+            server_options["tls"] = {
+                "enabled": True, "certificate_path": str(root / "probe.pem"),
+                "key_path": str(root / "probe.key"),
+            }
+            client_options["tls"] = {
+                "enabled": True, "server_name": "127.0.0.1",
+                "certificate_path": str(root / "probe.pem"),
+            }
         write_json(server_config, {
-            "inbounds": [{"type": "vless", "listen": "127.0.0.1", "listen_port": server_port,
-                          "users": [{"uuid": user_id}], "multiplex": {"enabled": True}}],
+            "inbounds": [{"type": protocol, "listen": "127.0.0.1", "listen_port": server_port,
+                          "users": [user], "multiplex": {"enabled": True}, **server_options}],
             "outbounds": [{"type": "direct", "tag": "direct"}],
             "route": {"final": "direct", "rules": [{
                 "ip_cidr": ["198.18.0.2/32"], "action": "route", "outbound": "direct",
                 "override_address": "127.0.0.1", "override_port": origin.server_port,
             }]},
         })
-        path = {"type": "vless", "server": "127.0.0.1", "server_port": server_port,
-                "uuid": user_id, "network": "tcp"}
+        path = {"type": protocol, "server": "127.0.0.1", "server_port": server_port,
+                **user, **client_options}
         write_json(client_config, {
             "inbounds": [{"type": "mixed", "listen": "127.0.0.1", "listen_port": proxy_port}],
             "outbounds": [
@@ -364,22 +377,94 @@ def adaptive_mux(binary, root, env):
         })
         write_json(policy, {
             "version": 1, "enabled": True, "failureThreshold": 2, "recoveryThreshold": 1,
-            "cooldownSeconds": 0, "maxAgeSeconds": 90, "failback": True,
+            "cooldownSeconds": 0, "maxAgeSeconds": 90, "failback": not budget,
         })
         flags = ["--anti-dpi-policy", str(policy), "--anti-dpi-selector", "adaptive",
-                 "--anti-dpi-probe-url", "https://127.0.0.1/health", "--anti-dpi-interval", "15s",
-                 "--anti-dpi-mux", "--anti-dpi-mux-prefer"]
-        with run_fixture_core(binary, root, env, server_config, "vless") as server:
+                 "--anti-dpi-probe-url", "https://127.0.0.1/health", "--anti-dpi-interval", "15s"]
+        if budget:
+            flags.append("--anti-dpi-pool")
+        else:
+            flags.extend(("--anti-dpi-mux", "--anti-dpi-mux-prefer"))
+        with run_fixture_core(binary, root, env, server_config, protocol) as server:
             wait_for_listener(server, server_port)
-            with run_fixture_core(binary, root, env, client_config, "mux-client", flags) as client:
+            with run_fixture_core(binary, root, env, client_config, "adaptive-client", flags) as client:
                 wait_for_selector(client, api_port, "plain")
-                wait_for_marker(client, proxy_port, b"vless-echo", 10)
-                print("PASS: VLESS server forwarded traffic with the plain profile", flush=True)
+                if budget:
+                    verify_budget(proxy_port, origin.route_marker, root / "adaptive-client.log")
+                    return
+                wait_for_marker(client, proxy_port, origin.route_marker, 10)
+                print(f"PASS: {protocol} server forwarded traffic with the plain profile", flush=True)
                 probe.allow_probe.set()
                 wait_for_selector(client, api_port, "mux")
-                wait_for_marker(client, proxy_port, b"vless-echo", 10)
-                wait_for_marker(client, proxy_port, b"vless-echo", 10)
-                print("PASS: adaptive selector verified and used VLESS yamux", flush=True)
+                wait_for_marker(client, proxy_port, origin.route_marker, 10)
+                wait_for_marker(client, proxy_port, origin.route_marker, 10)
+                print(f"PASS: adaptive selector verified and used {protocol} yamux", flush=True)
+
+
+class BudgetRouteHandler(RouteHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self):
+        if self.path != "/route":
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(self.server.route_marker)))
+        self.end_headers()
+        self.wfile.write(self.server.route_marker)
+
+
+def check_budget_stream(conn, marker):
+    conn.sendall(b"GET /route HTTP/1.1\r\nHost: 198.18.0.2\r\n\r\n")
+    with http.client.HTTPResponse(conn) as response:
+        response.begin()
+        if response.status != 200 or response.read(len(marker) + 1) != marker:
+            raise RuntimeError("unexpected response on the retained TCP stream")
+
+
+def open_budget_stream(sockets, proxy_port, marker):
+    conn = sockets.enter_context(socket.create_connection(("127.0.0.1", proxy_port), timeout=2))
+    conn.sendall(b"CONNECT 198.18.0.2:80 HTTP/1.1\r\nHost: 198.18.0.2:80\r\n\r\n")
+    with http.client.HTTPResponse(conn, method="CONNECT") as response:
+        response.begin()
+        if response.status != 200:
+            raise ConnectionError(f"CONNECT rejected: HTTP {response.status}")
+    check_budget_stream(conn, marker)
+    return conn
+
+
+def verify_budget(proxy_port, marker, client_log):
+    # Keep all per-profile reservations active at once. Each connection has
+    # already received its own origin response before opening the next one.
+    with ExitStack() as sockets:
+        held = [open_budget_stream(sockets, proxy_port, marker) for _ in range(32)]
+        with ExitStack() as extra:
+            try:
+                open_budget_stream(extra, proxy_port, marker)
+            except (ConnectionError, http.client.RemoteDisconnected):
+                pass
+            else:
+                raise RuntimeError("per-profile budget admitted the 33rd TCP connection")
+        deadline = time.monotonic() + 5
+        while "connection budget exhausted" not in client_log.read_text(errors="replace"):
+            if time.monotonic() >= deadline:
+                raise RuntimeError("TCP rejection did not report budget exhaustion")
+            time.sleep(0.1)
+        check_budget_stream(held[-1], marker)
+        held[0].close()
+        deadline = time.monotonic() + 5
+        while True:
+            with ExitStack() as retry:
+                try:
+                    open_budget_stream(retry, proxy_port, marker)
+                except (ConnectionError, http.client.RemoteDisconnected):
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError("closing a stream did not release its TCP reservation")
+                else:
+                    break
+            time.sleep(0.1)
+        check_budget_stream(held[-1], marker)
+    print("PASS: the 33rd TCP stream was rejected, and closing one stream restored capacity", flush=True)
 
 
 def main():
@@ -388,7 +473,9 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--shadowsocks", action="store_true", help="run the encrypted TCP round-trip test")
     mode.add_argument("--adaptive-failover", action="store_true", help="run the opted-in tunnel failover test")
-    mode.add_argument("--adaptive-mux", action="store_true", help="verify VLESS yamux")
+    mode.add_argument("--adaptive-mux", choices=("vless", "trojan"), nargs="?", const="vless",
+                      help="verify yamux over VLESS (default) or Trojan TLS")
+    mode.add_argument("--adaptive-budget", action="store_true", help="verify the TCP budget over VLESS")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="vetroff-cli-smoke-") as work:
@@ -398,13 +485,19 @@ def main():
             directory = root / key.lower()
             directory.mkdir()
             env[key] = str(directory)
-        if args.adaptive_failover or args.adaptive_mux:
+        if args.adaptive_failover or args.adaptive_mux or args.adaptive_budget:
             if os.path.samefile("/proc/self/ns/net", "/proc/1/ns/net"):
                 parser.error("the adaptive fixture requires a private network namespace")
             if args.adaptive_failover:
                 adaptive_failover(binary, root, env)
             else:
-                adaptive_mux(binary, root, env)
+                try:
+                    adaptive_mux(binary, root, env, args.adaptive_mux or "vless", budget=args.adaptive_budget)
+                except Exception:
+                    for log in sorted(root.glob("*.log")):
+                        print(log.name)
+                        print(log.read_text(errors="replace"))
+                    raise
             return
         # Only loopback services and ephemeral test credentials.
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), LocalHandler)
