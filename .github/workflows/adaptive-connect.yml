@@ -15,6 +15,8 @@ on:
       - 'scripts/test-adaptive-connect.sh'
       - 'scripts/test-anti-dpi-overlay.sh'
       - 'scripts/smoke-anti-dpi-cli.py'
+      - 'scripts/check_android_vpn_lifecycle.py'
+      - 'scripts/test_android_vpn_lifecycle.py'
       - 'migration/anti-dpi-overlay/**'
       - '.github/workflows/adaptive-connect.yml'
   workflow_dispatch:
@@ -31,6 +33,7 @@ jobs:
           go-version: '1.26.x'
           cache: false
       - run: bash scripts/test-adaptive-connect.sh
+      - run: python3 -m unittest discover -s scripts -p test_android_vpn_lifecycle.py
 
   integration:
     runs-on: ubuntu-24.04

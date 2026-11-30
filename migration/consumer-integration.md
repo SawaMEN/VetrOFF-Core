@@ -88,3 +88,25 @@ Omit profile URLs, probe URLs, device network identifiers and credentials.
 | Tunnel failover | Confirm traffic via the initial tunnel. Stop that owned server and confirm that a new connection reaches the backup. Record the behavior of a connection opened before the failure separately. |
 | Network change | Switch between available Wi-Fi, Ethernet or mobile data while connected. Confirm that fresh connections and fresh observations use the new path. Record any stale observation counted as a fresh result. |
 | Tunnel restart | Stop the VPN and verify removal of its interface and routes. Start a new tunnel instance and confirm that observations from the previous session are absent. Record results before new probes can repopulate the view. |
+
+#### Android ARM64 lifecycle capture
+
+Download and extract the [experimental debug APK artifact](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46354499372/artifacts/15348293043)
+or a newer artifact from the Adaptive Connect workflow. Install it on a
+dedicated Android ARM64 test device. Enable USB debugging, connect it over
+USB and find its serial with `adb devices`. Run with Python 3.11 or later
+and Android platform-tools installed:
+
+```bash
+python3 scripts/check_android_vpn_lifecycle.py \
+  --serial DEVICE_SERIAL --artifact ./extracted-artifact --output android-vpn-lifecycle.json
+```
+
+The checker verifies the installed APK against the artifact, observes the
+physical default network before and after the switch, and verifies that
+the client's VPN network and observed interfaces and routes disappear
+after disconnect. It saves the app and core revisions and transport
+types without the device serial, network names, addresses or raw Android
+diagnostics. The operator still checks application traffic and history
+through the UI. Android builds with a different connectivity dump format
+report an incomplete check.
