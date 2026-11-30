@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 
 
 class LocalHandler(http.server.BaseHTTPRequestHandler):
@@ -220,9 +221,8 @@ def wait_for_marker(proc, proxy_port, marker, timeout):
     raise RuntimeError(f"did not receive response from {marker.decode()} tunnel")
 
 
-def adaptive_failover(binary, root, env):
-    if os.path.samefile("/proc/self/ns/net", "/proc/1/ns/net"):
-        raise RuntimeError("run the failover fixture in a private network namespace")
+@contextmanager
+def local_https_probe(root, env, handler=LocalHandler):
     cert = root / "probe.pem"
     key = root / "probe.key"
     subprocess.run([
@@ -232,13 +232,19 @@ def adaptive_failover(binary, root, env):
     ], check=True, capture_output=True, timeout=10)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert, key)
-    probe = http.server.ThreadingHTTPServer(("127.0.0.1", 443), LocalHandler)
+    probe = http.server.ThreadingHTTPServer(("127.0.0.1", 443), handler)
     probe.socket = context.wrap_socket(probe.socket, server_side=True)
+    probe.allow_probe = threading.Event()
     env["SSL_CERT_FILE"] = str(cert)
+    with serve(probe):
+        yield probe
+
+
+def adaptive_failover(binary, root, env):
     transport = {"type": "shadowsocks", "method": "2022-blake3-aes-128-gcm",
                  "password": base64.b64encode(os.urandom(16)).decode("ascii"), "network": "tcp"}
     try:
-        with serve(probe), ExitStack() as fixtures:
+        with local_https_probe(root, env), ExitStack() as fixtures:
             outbounds = []
             servers = {}
             for tag in ("primary", "backup"):
@@ -292,12 +298,97 @@ def adaptive_failover(binary, root, env):
         raise
 
 
+
+class MuxProbeHandler(LocalHandler):
+    def do_GET(self):
+        if not self.server.allow_probe.is_set():
+            self.send_error(503)
+            return
+        super().do_GET()
+
+
+def wait_for_selector(proc, port, tag):
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"adaptive CLI exited with {proc.returncode}")
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+        try:
+            conn.request("GET", "/proxies/adaptive")
+            response = conn.getresponse()
+            if response.status == 200 and json.loads(response.read(8192)).get("now") == tag:
+                return
+        except (OSError, http.client.HTTPException):
+            pass
+        finally:
+            conn.close()
+        time.sleep(0.2)
+    raise RuntimeError(f"adaptive selector did not select {tag}")
+
+
+def adaptive_mux(binary, root, env):
+    user_id = str(uuid.uuid4())
+    with ExitStack() as sockets:
+        ports = []
+        for _ in range(3):
+            sock = sockets.enter_context(socket.socket())
+            sock.bind(("127.0.0.1", 0))
+            ports.append(sock.getsockname()[1])
+    server_port, proxy_port, api_port = ports
+    server_config, client_config, policy = (root / name for name in
+                                            ("server.json", "client.json", "policy.json"))
+    with local_https_probe(root, env, MuxProbeHandler) as probe, serve(
+        http.server.ThreadingHTTPServer(("127.0.0.1", 0), RouteHandler)
+    ) as origin:
+        origin.route_marker = b"vless-echo"
+        write_json(server_config, {
+            "inbounds": [{"type": "vless", "listen": "127.0.0.1", "listen_port": server_port,
+                          "users": [{"uuid": user_id}], "multiplex": {"enabled": True}}],
+            "outbounds": [{"type": "direct", "tag": "direct"}],
+            "route": {"final": "direct", "rules": [{
+                "ip_cidr": ["198.18.0.2/32"], "action": "route", "outbound": "direct",
+                "override_address": "127.0.0.1", "override_port": origin.server_port,
+            }]},
+        })
+        path = {"type": "vless", "server": "127.0.0.1", "server_port": server_port,
+                "uuid": user_id, "network": "tcp"}
+        write_json(client_config, {
+            "inbounds": [{"type": "mixed", "listen": "127.0.0.1", "listen_port": proxy_port}],
+            "outbounds": [
+                {**path, "tag": "plain"},
+                {**path, "tag": "mux", "multiplex": {"enabled": True, "protocol": "yamux"}},
+                {"type": "selector", "tag": "adaptive", "outbounds": ["plain", "mux"], "default": "plain"},
+            ],
+            "experimental": {"clash_api": {"external_controller": f"127.0.0.1:{api_port}"}},
+            "route": {"final": "adaptive"},
+        })
+        write_json(policy, {
+            "version": 1, "enabled": True, "failureThreshold": 2, "recoveryThreshold": 1,
+            "cooldownSeconds": 0, "maxAgeSeconds": 90, "failback": True,
+        })
+        flags = ["--anti-dpi-policy", str(policy), "--anti-dpi-selector", "adaptive",
+                 "--anti-dpi-probe-url", "https://127.0.0.1/health", "--anti-dpi-interval", "15s",
+                 "--anti-dpi-mux", "--anti-dpi-mux-prefer"]
+        with run_fixture_core(binary, root, env, server_config, "vless") as server:
+            wait_for_listener(server, server_port)
+            with run_fixture_core(binary, root, env, client_config, "mux-client", flags) as client:
+                wait_for_selector(client, api_port, "plain")
+                wait_for_marker(client, proxy_port, b"vless-echo", 10)
+                print("PASS: VLESS server forwarded traffic with the plain profile", flush=True)
+                probe.allow_probe.set()
+                wait_for_selector(client, api_port, "mux")
+                wait_for_marker(client, proxy_port, b"vless-echo", 10)
+                wait_for_marker(client, proxy_port, b"vless-echo", 10)
+                print("PASS: adaptive selector verified and used VLESS yamux", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--shadowsocks", action="store_true", help="run the encrypted TCP round-trip test")
     mode.add_argument("--adaptive-failover", action="store_true", help="run the opted-in tunnel failover test")
+    mode.add_argument("--adaptive-mux", action="store_true", help="verify VLESS yamux")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="vetroff-cli-smoke-") as work:
@@ -307,8 +398,13 @@ def main():
             directory = root / key.lower()
             directory.mkdir()
             env[key] = str(directory)
-        if args.adaptive_failover:
-            adaptive_failover(binary, root, env)
+        if args.adaptive_failover or args.adaptive_mux:
+            if os.path.samefile("/proc/self/ns/net", "/proc/1/ns/net"):
+                parser.error("the adaptive fixture requires a private network namespace")
+            if args.adaptive_failover:
+                adaptive_failover(binary, root, env)
+            else:
+                adaptive_mux(binary, root, env)
             return
         # Only loopback services and ephemeral test credentials.
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), LocalHandler)
