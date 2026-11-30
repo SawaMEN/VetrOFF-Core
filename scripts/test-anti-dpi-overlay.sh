@@ -71,7 +71,7 @@ cp "$ROOT/migration/anti-dpi-overlay/cli_diagnostic.go.txt" "$tmp/core/cmd/adapt
 cp "$ROOT/migration/anti-dpi-overlay/cli_diagnostic_test.go.txt" "$tmp/core/cmd/adaptive_diagnostic_test.go"
 cp "$ROOT/migration/anti-dpi-overlay/selector_fingerprint.go.txt" "$sing/protocol/group/adaptive_fingerprint.go"
 cp "$ROOT/migration/anti-dpi-overlay/selector_fingerprint_test.go.txt" "$sing/protocol/group/adaptive_fingerprint_test.go"
-python3 - "$sing/protocol/group/selector.go" "$sing/protocol/group/urltest.go" "$tmp/core/cmd/cmd_sing_run.go" <<'PY'
+python3 - "$sing/protocol/group/selector.go" "$sing/protocol/group/urltest.go" "$tmp/core/cmd/cmd_sing_run.go" "$sing/route/route.go" <<'PY'
 import pathlib
 import sys
 p = pathlib.Path(sys.argv[1])
@@ -137,9 +137,23 @@ replace_once('return instance, cancel, nil', '''if err := startAdaptiveCLI(ctx, 
     }
     return instance, cancel, nil''')
 p.write_text(s)
+p = pathlib.Path(sys.argv[4])
+s = p.read_text()
+replace_once('if outboundHandler, isHandler := outbound.(adapter.ConnectionHandler); isHandler {', '''// Preserve the full chain for tracking and interrupts. An opted-in
+    // selector must also see the actual TCP dial to account for its lifetime.
+    for _, candidate := range chain[:len(chain)-1] {
+        budgeted, ok := candidate.(interface{ AdaptiveTCPBudgetEnabled() bool })
+        if ok && budgeted.AdaptiveTCPBudgetEnabled() {
+            r.connection.NewConnection(ctx, candidate, conn, metadata, onClose)
+            return nil
+        }
+    }
+    if outboundHandler, isHandler := outbound.(adapter.ConnectionHandler); isHandler {''')
+p.write_text(s)
 PY
 cd "$sing"
 gofmt -w protocol/group/selector.go protocol/group/urltest.go protocol/group/adaptive_selector*.go protocol/group/adaptive_urltest*.go protocol/group/adaptive_lifecycle*.go protocol/group/adaptive_pool*.go protocol/group/adaptive_mux*.go protocol/group/adaptive_history*.go protocol/group/adaptive_diagnostic*.go protocol/group/adaptive_physical*.go protocol/group/adaptive_fingerprint*.go common/adaptiveconnect/*.go
+gofmt -w route/route.go
 cd "$tmp/core"
 gofmt -w cmd/adaptive_cli*.go cmd/adaptive_mux*.go cmd/adaptive_diagnostic*.go cmd/cmd_sing_run.go v2/hcore/native_adaptive.go platform/mobile/adaptive.go
 if [[ "$prepare_native" == true ]]; then

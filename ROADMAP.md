@@ -32,7 +32,8 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
 - [x] Port the independent selection policy from 3x-ui.
 - [x] Add network-generation isolation, manual mode and deterministic tests.
 - [x] Add a typed URLTest/Selector adapter candidate and independent race-test workflow.
-- [ ] Wire the adapter into the actual URLTest/Selector and platform network lifecycle.
+- [x] Wire the adapter into the actual URLTest/Selector and experimental Android/macOS lifecycle.
+  The [integration suite](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46356906131/job/141643006927) exercises the real URLTest worker, selection and cancellation on network reset. Hardware acceptance is tracked separately below.
 - [x] Define versioned opt-in policy v1 and strict decoder.
 - [x] Wire local opt-in policy into the experimental Android and macOS app/core lifecycle ([integration notes](migration/consumer-integration.md)).
 - [x] Add a bounded client Siberian-style diagnostic candidate with explicit path scope.
@@ -42,18 +43,18 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
 - [x] Add explicit one-shot diagnostic CLI and local v1 JSON report export candidate.
 - [x] Add explicitly selected diagnostic-only uTLS browser presets to the existing Siberian-style report contract.
 - [ ] Verify physical socket binding on real hardware, additional platforms, GUI report export, real tunnel DNS/socket behavior and live uTLS profile handshakes.
-  CI now exercises authenticated DNS-over-TLS and pinned HTTPS through a local VLESS server and checks live Chrome, Firefox and Safari diagnostic handshakes in separate jobs. Real hardware and GUI export remain open.
+  [Authenticated DNS-over-TLS, pinned HTTPS and Chrome, Firefox and Safari uTLS handshakes passed through a local VLESS server](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46356906131). Real hardware and GUI export remain open.
 - [x] Add explicit single-address TCP/TLS/HTTPS diagnosis without DNS resolution, with separate report kind.
 - [x] Add single-address report import in 3x-ui Anti-DPI.
 - [ ] Review additional DPI-CH-specific tests and validate real network behavior.
 - [x] Add opt-in Adaptive MUX policy for validated preconfigured TCP profiles.
 - [x] Add opt-in CLI typed profile comparison and live MUX state validation to the selector owner for plain VLESS/Trojan TCP pairs.
 - [ ] Confirm integrated MUX tests and real compatible server behavior; review additional transports.
-  [VLESS with yamux passed against a local server](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46354499372/job/141637195374). The Trojan TLS variant now runs independently in CI. Testing third-party server implementations is still open.
+  [VLESS and Trojan TLS with yamux passed against local sing-box servers](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46356906131). Coverage of the other multiplex protocols and independent server implementations is open.
 - [x] Add opt-in logical connection budget candidate with race-safe reservations.
 - [x] Wire optional logical TCP budget into Selector dial/close and interrupt lifecycle in overlay.
 - [ ] Verify integrated budget tests, real transport resource usage and broader routing coverage.
-  CI requires the real-dial lease cleanup and network-reset tests and now exercises 32 retained TCP streams through a local VLESS server, admission at capacity and admission after a close. Physical transport resource measurements and broader routing coverage remain open.
+  Lease cleanup and network-reset integration tests pass. The [32-connection VLESS test](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46356906131/job/141644870387) found that the router dialed the resolved leaf directly. Routed TCP now uses the opted-in selector for the dial while preserving the resolved chain for tracking. The fix, physical transport resource measurements and broader routing coverage still need verification.
 - [x] Add bounded opt-in in-memory availability history and probe ordering candidate.
 - [x] Bind random attachment/profile and network-epoch identities to actual URLTest worker history and probe ordering in overlay.
 - [ ] Verify history integration CI, stable platform identity recognition if available, and GUI display/clear controls.

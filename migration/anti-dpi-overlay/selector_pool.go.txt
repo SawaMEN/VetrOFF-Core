@@ -35,6 +35,14 @@ func (c *adaptiveBudgetConn) Upstream() any {return c.Conn}
 func (c *adaptiveBudgetConn) ReaderReplaceable() bool {return true}
 func (c *adaptiveBudgetConn) WriterReplaceable() bool {return true}
 
+// AdaptiveTCPBudgetEnabled lets routed TCP flows use Selector.DialContext
+// while the router keeps the resolved leaf in its tracking chain.
+func (s *Selector) AdaptiveTCPBudgetEnabled() bool {
+	s.adaptiveLifecycleMu.Lock()
+	defer s.adaptiveLifecycleMu.Unlock()
+	return s.adaptiveOwner != nil && s.adaptiveOwner.poolEnabled
+}
+
 func (s *Selector) adaptiveBudgetDial(ctx context.Context,network string,destination M.Socksaddr)(net.Conn,error,bool) {
 	s.adaptiveLifecycleMu.Lock()
 	o:=s.adaptiveOwner
