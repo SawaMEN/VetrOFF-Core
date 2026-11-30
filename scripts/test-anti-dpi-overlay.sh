@@ -150,7 +150,13 @@ if [[ "$prepare_native" == true ]]; then
 fi
 
 export CGO_ENABLED=0
-(cd "$sing" && go test -mod=mod -count=1 -ldflags '-checklinkname=0' ./common/adaptiveconnect ./protocol/group -run 'TestAntiDPI|TestController')
+selector_results="$tmp/selector-tests.log"
+(cd "$sing" && go test -mod=mod -count=1 -v -ldflags '-checklinkname=0' ./common/adaptiveconnect ./protocol/group -run 'TestAntiDPI|TestController') | tee "$selector_results"
+for test_name in TestAntiDPIHistoryActualWorker TestAntiDPIHistoryDisabled \
+  TestAntiDPILifecycleCancelsOldNetworkBatch TestAntiDPIPoolRealDialAndClose \
+  TestAntiDPIPoolDialFailureAndNetworkReset TestAntiDPILiveMuxSelection; do
+  grep -Fq -- "--- PASS: $test_name " "$selector_results"
+done
 need make
 tags=$(cli_tags)
 go test -mod=mod -count=1 -tags "$tags" -ldflags '-checklinkname=0' ./cmd -run 'TestAntiDPICLI'
