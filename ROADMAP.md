@@ -34,7 +34,7 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
 - [x] Add a typed URLTest/Selector adapter candidate and independent race-test workflow.
 - [ ] Wire the adapter into the actual URLTest/Selector and platform network lifecycle.
 - [x] Define versioned opt-in policy v1 and strict decoder.
-- [ ] Wire policy import into the app/core lifecycle.
+- [x] Wire local opt-in policy into the experimental Android and macOS app/core lifecycle ([integration notes](migration/consumer-integration.md)).
 - [x] Add a bounded client Siberian-style diagnostic candidate with explicit path scope.
 - [x] Implement layered DNS/IPv4/IPv6/TCP/TLS/HTTPS connectivity diagnostics candidate.
 - [x] Add explicit pinned tunnel-leaf DNS-over-TLS and TCP diagnostic adapter in overlay.
@@ -60,6 +60,7 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
 - [x] Add explicit post-start Selector owner, real URLTest batch call, InterfaceUpdated reset, manual pause/resume and close hooks in overlay.
 - [x] Add explicit local srun policy file and selector/probe flags; invoke the existing worker at bounded CLI cadence in the overlay.
 - [ ] Verify CLI compilation and real tunnel switching; bind Hiddify GUI lifecycle, platform notifications and actual transport cleanup.
+  Linux CLI build, local encrypted failover and process cleanup passed in [CI](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46302452055). Device-level GUI lifecycle and transport cleanup remain open.
 - [ ] Validate candidate builds and real network behavior before promotion.
 
 - [x] Add deterministic Go runtime report serialization and reverse panel policy contract tests.

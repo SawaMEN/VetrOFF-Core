@@ -47,3 +47,27 @@ clients and an owned test server. The Linux namespace test covers
 opening new TCP and UDP flows after switching network interfaces;
 Android and macOS client lifecycle and existing flows need separate
 device checks. The iOS package verifies the SDK build and slices.
+
+
+## Experimental Adaptive Connect clients
+
+Android uses [adaptive-connect-android](https://github.com/SawaMEN/hiddify-app/tree/adaptive-connect-android).
+[CI built the ARM64 debug APK](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46309500201/artifacts/15329853487)
+with the experimental binding and companion. The local setting is applied
+by the in-process VPN service.
+
+macOS uses [adaptive-connect-macos](https://github.com/SawaMEN/hiddify-app/tree/adaptive-connect-macos).
+The experimental workflow builds the app and PacketTunnel from the same-run
+XCFramework. The app stores the selector and probe preferences in the shared
+Keychain. PacketTunnel reads them on connect and closes the adaptive session
+before stopping Core. The workflow archive is unsigned. Real tunnel
+validation requires a provisioned host and extension with the existing
+Network Extension and shared Keychain entitlements.
+
+On both platforms, enable Adaptive Connect with a compatible TCP-only
+selector and an owned HTTPS 204 endpoint. For device acceptance, verify
+traffic via the initial tunnel, then stop that tunnel and verify traffic via
+the backup. Switch Wi-Fi or Ethernet while connected, stop the VPN, and
+check that the interface and routes are gone. Exercise existing TCP flows
+separately from new connections. Record platform, app/core revision and
+observed result without including the profile, key or probe URL.

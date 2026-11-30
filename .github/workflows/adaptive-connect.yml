@@ -223,3 +223,53 @@ jobs:
           name: vetroff-adaptive-android-debug-${{ github.sha }}
           path: dist/adaptive-android-app/
           if-no-files-found: error
+
+  macos-app:
+    name: Experimental Adaptive Connect macOS ARM64 app
+    needs: macos-sdk
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: SawaMEN/hiddify-app
+          ref: 956cb7b470723cc171e539487ead8100b3e55b5d
+          path: adaptive-app
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: vetroff-adaptive-macos-arm64-${{ github.sha }}
+          path: adaptive-sdk
+      - name: Build the app and PacketTunnel with the experimental SDK
+        run: |
+          set -euo pipefail
+          sdk="$GITHUB_WORKSPACE/adaptive-sdk"
+          (cd "$sdk" && shasum -a 256 -c SHA256SUMS)
+          test "$(cat "$sdk/overlay-revision")" = "$GITHUB_SHA"
+          cd adaptive-app
+          mkdir -p macos/Core
+          ditto -x -k "$sdk/HiddifyCore-macos-arm64.xcframework.zip" macos/Core
+          brew install xcodegen
+          VETROFF_ADAPTIVE_CORE=1 bash macos/scripts/generate-xcode-project.sh
+          xcodebuild -project macos/VetrOFF.xcodeproj -scheme VetrOFF -configuration Debug \
+            -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/adaptive-build" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
+          app="$RUNNER_TEMP/adaptive-build/Build/Products/Debug/VetrOFF.app"
+          extension="$app/Contents/PlugIns/PacketTunnel.appex/Contents/MacOS/PacketTunnel"
+          test -x "$app/Contents/MacOS/VetrOFF"
+          test "$(xcrun lipo -archs "$extension")" = arm64
+          xcrun nm -g "$extension" > "$RUNNER_TEMP/adaptive-symbols"
+          grep -F ' _MobileAttachAdaptiveConnect' "$RUNNER_TEMP/adaptive-symbols"
+          out="$GITHUB_WORKSPACE/dist/adaptive-macos-app"
+          mkdir -p "$out"
+          ditto -c -k --keepParent "$app" "$out/VetrOFF-Adaptive-macOS-arm64-unsigned.zip"
+          git rev-parse HEAD > "$out/app-revision"
+          cp "$sdk/overlay-revision" "$sdk/prepared-sources.lock" "$out/"
+          cd "$out"
+          shasum -a 256 VetrOFF-Adaptive-macOS-arm64-unsigned.zip app-revision overlay-revision prepared-sources.lock > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vetroff-adaptive-macos-app-${{ github.sha }}
+          path: dist/adaptive-macos-app/
+          if-no-files-found: error
+          retention-days: 1
