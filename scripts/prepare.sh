@@ -33,15 +33,13 @@ gitlink() {
   git -C "$WORK" rev-parse "HEAD:$1"
 }
 
-sing=$(gitlink hiddify-sing-box)
 if [[ "${VETROFF_SOURCE_MODE:-locked}" == locked ]]; then
-  if [[ "$sing" != "$SING_SHA" ]]; then
-    echo 'The sing-box submodule must match the original Core gitlink' >&2
-    exit 1
-  fi
+  sing=$SING_SHA
   ray=$RAY_SHA
 else
-  ray=$(gitlink ray2sing)
+  ray=${VETROFF_UPSTREAM_RAY_SHA:-$(gitlink ray2sing)}
+  sing=${VETROFF_UPSTREAM_SING_SHA:-$(gitlink hiddify-sing-box)}
+  [[ "$sing" =~ ^[0-9a-f]{40}$ && "$ray" =~ ^[0-9a-f]{40}$ ]] || exit 1
 fi
 
 apply_series() {
@@ -82,7 +80,8 @@ verify_patched_tree() {
 failed_components=()
 apply_series hiddify-core "$WORK" "$core" "$CORE_SHA" || failed_components+=(hiddify-core)
 checkout_source "$WORK/hiddify-sing-box" "$SING_URL" "$sing"
-apply_series hiddify-sing-box "$WORK/hiddify-sing-box" "$sing" "$SING_SHA" || failed_components+=(hiddify-sing-box)
+sing_patch_base=$(< "$ROOT/patches/hiddify-sing-box/base-revision")
+apply_series hiddify-sing-box "$WORK/hiddify-sing-box" "$sing" "$sing_patch_base" || failed_components+=(hiddify-sing-box)
 checkout_source "$WORK/ray2sing" "$RAY_URL" "$ray"
 apply_series ray2sing "$WORK/ray2sing" "$ray" "$RAY_SHA" || failed_components+=(ray2sing)
 if (( ${#failed_components[@]} > 0 )); then
@@ -92,6 +91,8 @@ if (( ${#failed_components[@]} > 0 )); then
     echo
     echo "Source mode: ${VETROFF_SOURCE_MODE:-locked}"
     echo "Hiddify Core revision: $core"
+    echo "Hiddify sing-box revision: $sing"
+    echo "ray2sing revision: $ray"
     echo "Affected components: ${failed_components[*]}"
     echo
     for component in "${failed_components[@]}"; do
@@ -111,8 +112,20 @@ fi
 core_tree=$(verify_patched_tree "$WORK" "$core" "$CORE_SHA" "$CORE_TREE")
 sing_tree=$(verify_patched_tree "$WORK/hiddify-sing-box" "$sing" "$SING_SHA" "$SING_TREE")
 ray_tree=$(verify_patched_tree "$WORK/ray2sing" "$ray" "$RAY_SHA" "$RAY_TREE")
+# Verify the original rebased trees before applying the explicit dependency overlay.
+source "$ROOT/scripts/dependency-compat.sh"
+core_tree=$(git -C "$WORK" write-tree)
+sing_tree=$(git -C "$WORK/hiddify-sing-box" write-tree)
 git -C "$WORK/hiddify-sing-box" -c 'url.https://github.com/.insteadOf=git@github.com:' \
   submodule update --init --recursive --jobs 4
+
+if [[ "$sing" == b11238d229fec1044638129e5bfb6d21ee81a46c ]]; then
+  soar="$WORK/hiddify-sing-box/replace/soar"
+  assert_sha "$soar" e18587bc9fb62f326124d1f3eb0ceb31708bd077
+  test ! -e "$soar/vetroff_abort.go"
+  cp "$ROOT/patches/dependencies/soar-abort.go" "$soar/vetroff_abort.go"
+  git -C "$soar" add -- vetroff_abort.go
+fi
 
 # The nested dependency overlay is part of the released source tree.
 mdns="$WORK/hiddify-sing-box/replace/MasterDnsVPN"
@@ -122,7 +135,9 @@ assert_sha "$mdns" "$mdns_base"
 apply_series masterdns "$mdns" "$mdns_base" "$mdns_base"
 mdns_tree=$(verify_patched_tree "$mdns" "$mdns_base" "$mdns_base" "$mdns_expected")
 
+nested_manifest > "$ROOT/.build/nested-sources.lock"
 cat > "$ROOT/.build/prepared-sources.lock" <<LOCK
+SOURCE_MODE=${VETROFF_SOURCE_MODE:-locked}
 CORE_SHA=$core
 SING_SHA=$sing
 RAY_SHA=$ray

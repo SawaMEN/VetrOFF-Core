@@ -39,18 +39,49 @@ assert_sha() {
   fi
 }
 
+nested_manifest() {
+  local mode sha stage path nested
+  while read -r mode sha stage path; do
+    [[ "$mode" == 160000 ]] || continue
+    nested="$WORK/hiddify-sing-box/$path"
+    assert_sha "$nested" "$sha"
+    printf '%s %s %s\n' "$path" "$sha" "$(git -C "$nested" write-tree)"
+  done < <(git -C "$WORK/hiddify-sing-box" ls-files -s)
+}
+
 verify_prepared_sources() {
+  local locked_revisions="$CORE_SHA $SING_SHA $RAY_SHA"
   source "$ROOT/.build/prepared-sources.lock"
+  if [[ "${SOURCE_MODE:-locked}" == locked && "$CORE_SHA $SING_SHA $RAY_SHA" != "$locked_revisions" ]]; then
+    echo 'Prepared sources use different source pins. Run scripts/prepare.sh again.' >&2
+    exit 1
+  fi
   assert_sha "$WORK" "$CORE_SHA"
   assert_sha "$WORK/hiddify-sing-box" "$SING_SHA"
   assert_sha "$WORK/ray2sing" "$RAY_SHA"
   assert_sha "$WORK/hiddify-sing-box/replace/MasterDnsVPN" "$MASTERDNS_SHA"
-  [[ "$(git -C "$WORK/hiddify-sing-box/replace/MasterDnsVPN" write-tree)" == "$MASTERDNS_TREE" ]]
+  assert_source_tree "$WORK" "$CORE_TREE"
+  assert_source_tree "$WORK/hiddify-sing-box" "$SING_TREE"
+  assert_source_tree "$WORK/ray2sing" "$RAY_TREE"
+  assert_source_tree "$WORK/hiddify-sing-box/replace/MasterDnsVPN" "$MASTERDNS_TREE"
+  diff -u "$ROOT/.build/nested-sources.lock" <(nested_manifest)
+}
+
+assert_source_tree() {
+  local actual
+  actual=$(git -C "$1" write-tree)
+  if [[ "$actual" != "$2" ]]; then
+    echo "Prepared tree mismatch at $1: actual=$actual expected=$2" >&2
+    exit 1
+  fi
 }
 
 cli_tags() {
   local tags
-  tags="$(make -s print-CLI_TAGS NAIVE=0)"
+  tags="$(make -s print-CLI_TAGS NAIVE="${VETROFF_NAIVE:-0}")"
+  if [[ "${VETROFF_NAIVE:-0}" == 1 && "${GOOS:-linux}" != darwin ]]; then
+    tags="$tags,with_purego"
+  fi
   if [[ "${GOOS:-linux}" == windows ]]; then
     tags="${tags//tfogo_checklinkname0,/}"
     tags="${tags//,tfogo_checklinkname0/}"

@@ -27,3 +27,18 @@ grep -Fq -- '--- PASS: TestH_WARPLastTunnel ' "$report/warp-stub.log"
 no_call_tags=$(printf '%s' "$tags" | tr ', ' '\n\n' | grep -vx 'with_call' | paste -sd, -)
 go test -mod=readonly -count=1 -timeout=5m -tags "$no_call_tags" -ldflags '-checklinkname=0' -run '^TestH_CallOutboundStubRegistered$' -v github.com/sagernet/sing-box/include | tee "$report/call-stub.log"
 grep -Fq -- '--- PASS: TestH_CallOutboundStubRegistered ' "$report/call-stub.log"
+
+# Cover the merged v5 behavior in the normal build workflow as well.
+merged_tests=(
+  ConsistentHashingSpreadsSites ConsistentHashingStableAcrossReconnects
+  ConsistentHashingMemberDown ServerEndpointPeerUser PeerUserWithoutServer
+  EndpointPeerUserOnFlowsAndDNS SoarCloseDropsUnsentRequest
+)
+merged_pattern=$(IFS='|'; printf '^TestH_(%s)$' "${merged_tests[*]}")
+go test -mod=readonly -count=1 -timeout=8m -tags "$tags" -ldflags '-checklinkname=0' \
+  -run "$merged_pattern" -v github.com/sagernet/sing-box/protocol/group/balancer \
+  github.com/sagernet/sing-box/protocol/openvpn github.com/sagernet/sing-box/protocol/wireguard \
+  github.com/sagernet/sing-box/protocol/hiddify/soar | tee "$report/merged-v5.log"
+for test in "${merged_tests[@]}"; do
+  grep -Fq -- "--- PASS: TestH_$test " "$report/merged-v5.log"
+done
