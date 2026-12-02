@@ -5,6 +5,7 @@ on:
     paths:
       - 'scripts/rebase-sing-box.sh'
       - 'scripts/resolve-singbox-rebase.py'
+      - 'scripts/resolve-singbox-v5-reviewed.py'
       - '.github/workflows/singbox-rebase.yml'
       - 'patches/hiddify-sing-box/target-revision'
   workflow_dispatch:

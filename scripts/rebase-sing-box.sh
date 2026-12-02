@@ -53,6 +53,7 @@ if ! git -C "$work" -c merge.conflictStyle=zdiff3 merge --no-ff --no-commit -X p
     exit 1
   fi
   python3 "$ROOT/scripts/resolve-singbox-rebase.py" "$work" "$report"
+  python3 "$ROOT/scripts/resolve-singbox-v5-reviewed.py" "$work" "$report"
 fi
 if [[ -n "$(git -C "$work" ls-files -u)" ]]; then
   git -C "$work" diff --name-only --diff-filter=U > "$report/unresolved.txt"
