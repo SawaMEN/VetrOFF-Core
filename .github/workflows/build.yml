@@ -9,24 +9,6 @@ on:
   push:
     branches: [main]
     tags: ['v*']
-    # Audit-only changes do not alter any locked source or stable binary.
-    # Tag pushes, manual builds and scheduled upstream checks remain enabled.
-    paths-ignore:
-      - 'migration/**'
-      - 'scripts/audit-upstream-merge.sh'
-      - 'scripts/resolve-upstream-metadata.py'
-      - 'scripts/prepare-dependency-candidates.py'
-      - 'scripts/prepare-tailscale-callers.py'
-      - 'scripts/fix-masterdns-session-readiness.py'
-      - 'scripts/test-combined-candidate.sh'
-      - 'scripts/test-reviewed-*.sh'
-      - 'scripts/test-tailscale-candidate.sh'
-      - 'scripts/test-warp-combined-candidate.sh'
-      - 'scripts/verify-migration-checkpoints.py'
-      - '.github/workflows/upstream-merge-audit.yml'
-      - '.github/workflows/combined-candidate.yml'
-      - '.github/workflows/verify-migration-checkpoints.yml'
-      - '.github/workflows/publish-004.yml'
   pull_request:
   schedule:
     - cron: '15 5 * * 1'
@@ -84,16 +66,6 @@ jobs:
             .build/patch-report.md
           if-no-files-found: warn
           retention-days: 7
-
-  fork_audit:
-    name: Check whether personal forks advanced
-    if: github.event_name != 'push'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - name: Compare audited snapshots to fork main branches
-        run: bash scripts/audit-forks.sh --strict
 
   test:
     name: Fork compatibility tests

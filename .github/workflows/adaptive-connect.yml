@@ -3,7 +3,7 @@ on:
   push:
     branches: [main, Anti-DPI]
     paths:
-      - 'migration/adaptive-connect/**'
+      - 'adaptive-connect/policy/**'
       - 'patches/**'
       - 'hiddify-core'
       - 'hiddify-sing-box'
@@ -21,7 +21,7 @@ on:
       - 'scripts/test_macos_vpn_lifecycle.py'
       - 'scripts/verify-adaptive-device-evidence.py'
       - 'scripts/test_adaptive_device_evidence.py'
-      - 'migration/anti-dpi-overlay/**'
+      - 'adaptive-connect/overlay/**'
       - '.github/workflows/adaptive-connect.yml'
   workflow_dispatch:
 permissions:
@@ -392,5 +392,4 @@ jobs:
             printf 'Core revision: %s\n' "$GITHUB_SHA"
             echo
             echo 'Unit and integration tests, local tunnel checks, Android ARM64 APK and macOS ARM64 app passed.'
-            echo 'Device and owned-server acceptance is tracked in migration/consumer-integration.md.'
           } >> "$GITHUB_STEP_SUMMARY"

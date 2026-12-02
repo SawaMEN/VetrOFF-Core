@@ -41,36 +41,36 @@ cp -a "$WORK" "$tmp/core"
 sing="$tmp/core/hiddify-sing-box"
 candidate="$sing/common/adaptiveconnect"
 mkdir "$candidate"
-cp "$ROOT"/migration/adaptive-connect/*.go "$candidate/"
-cp -a "$ROOT/migration/adaptive-connect/testdata" "$candidate/"
-cp "$ROOT/migration/anti-dpi-overlay/selector_adapter.go.txt" "$sing/protocol/group/adaptive_selector.go"
-cp "$ROOT/migration/anti-dpi-overlay/selector_adapter_test.go.txt" "$sing/protocol/group/adaptive_selector_test.go"
-cp "$ROOT/migration/anti-dpi-overlay/urltest_adapter.go.txt" "$sing/protocol/group/adaptive_urltest.go"
-cp "$ROOT/migration/anti-dpi-overlay/urltest_adapter_test.go.txt" "$sing/protocol/group/adaptive_urltest_test.go"
-cp "$ROOT/migration/anti-dpi-overlay/selector_lifecycle.go.txt" "$sing/protocol/group/adaptive_lifecycle.go"
-cp "$ROOT/migration/anti-dpi-overlay/selector_lifecycle_test.go.txt" "$sing/protocol/group/adaptive_lifecycle_test.go"
-cp "$ROOT/migration/anti-dpi-overlay/cli_adaptive.go.txt" "$tmp/core/cmd/adaptive_cli.go"
-cp "$ROOT/migration/anti-dpi-overlay/hcore_adaptive.go.txt" "$tmp/core/v2/hcore/native_adaptive.go"
-cp "$ROOT/migration/anti-dpi-overlay/mobile_adaptive.go.txt" "$tmp/core/platform/mobile/adaptive.go"
-cp "$ROOT/migration/anti-dpi-overlay/cli_adaptive_test.go.txt" "$tmp/core/cmd/adaptive_cli_test.go"
-cp "$ROOT/migration/anti-dpi-overlay/selector_pool.go.txt" "$sing/protocol/group/adaptive_pool.go"
-cp "$ROOT/migration/anti-dpi-overlay/selector_pool_test.go.txt" "$sing/protocol/group/adaptive_pool_test.go"
-cp "$ROOT/migration/anti-dpi-overlay/cli_mux.go.txt" "$tmp/core/cmd/adaptive_mux.go"
-cp "$ROOT/migration/anti-dpi-overlay/cli_mux_test.go.txt" "$tmp/core/cmd/adaptive_mux_test.go"
-cp "$ROOT/migration/anti-dpi-overlay/selector_mux.go.txt" "$sing/protocol/group/adaptive_mux.go"
-cp "$ROOT/migration/anti-dpi-overlay/selector_mux_test.go.txt" "$sing/protocol/group/adaptive_mux_test.go"
-cp "$ROOT/migration/anti-dpi-overlay/selector_history.go.txt" "$sing/protocol/group/adaptive_history.go"
-cp "$ROOT/migration/anti-dpi-overlay/selector_history_test.go.txt" "$sing/protocol/group/adaptive_history_test.go"
-cp "$ROOT/migration/anti-dpi-overlay/selector_diagnostic.go.txt" "$sing/protocol/group/adaptive_diagnostic.go"
-cp "$ROOT/migration/anti-dpi-overlay/selector_diagnostic_test.go.txt" "$sing/protocol/group/adaptive_diagnostic_test.go"
-cp "$ROOT/migration/anti-dpi-overlay/selector_physical.go.txt" "$sing/protocol/group/adaptive_physical.go"
-cp "$ROOT/migration/anti-dpi-overlay/selector_physical_linux.go.txt" "$sing/protocol/group/adaptive_physical_linux.go"
-cp "$ROOT/migration/anti-dpi-overlay/selector_physical_stub.go.txt" "$sing/protocol/group/adaptive_physical_stub.go"
-cp "$ROOT/migration/anti-dpi-overlay/selector_physical_test.go.txt" "$sing/protocol/group/adaptive_physical_test.go"
-cp "$ROOT/migration/anti-dpi-overlay/cli_diagnostic.go.txt" "$tmp/core/cmd/adaptive_diagnostic.go"
-cp "$ROOT/migration/anti-dpi-overlay/cli_diagnostic_test.go.txt" "$tmp/core/cmd/adaptive_diagnostic_test.go"
-cp "$ROOT/migration/anti-dpi-overlay/selector_fingerprint.go.txt" "$sing/protocol/group/adaptive_fingerprint.go"
-cp "$ROOT/migration/anti-dpi-overlay/selector_fingerprint_test.go.txt" "$sing/protocol/group/adaptive_fingerprint_test.go"
+cp "$ROOT"/adaptive-connect/policy/*.go "$candidate/"
+cp -a "$ROOT/adaptive-connect/policy/testdata" "$candidate/"
+cp "$ROOT/adaptive-connect/overlay/selector_adapter.go.txt" "$sing/protocol/group/adaptive_selector.go"
+cp "$ROOT/adaptive-connect/overlay/selector_adapter_test.go.txt" "$sing/protocol/group/adaptive_selector_test.go"
+cp "$ROOT/adaptive-connect/overlay/urltest_adapter.go.txt" "$sing/protocol/group/adaptive_urltest.go"
+cp "$ROOT/adaptive-connect/overlay/urltest_adapter_test.go.txt" "$sing/protocol/group/adaptive_urltest_test.go"
+cp "$ROOT/adaptive-connect/overlay/selector_lifecycle.go.txt" "$sing/protocol/group/adaptive_lifecycle.go"
+cp "$ROOT/adaptive-connect/overlay/selector_lifecycle_test.go.txt" "$sing/protocol/group/adaptive_lifecycle_test.go"
+cp "$ROOT/adaptive-connect/overlay/cli_adaptive.go.txt" "$tmp/core/cmd/adaptive_cli.go"
+cp "$ROOT/adaptive-connect/overlay/hcore_adaptive.go.txt" "$tmp/core/v2/hcore/native_adaptive.go"
+cp "$ROOT/adaptive-connect/overlay/mobile_adaptive.go.txt" "$tmp/core/platform/mobile/adaptive.go"
+cp "$ROOT/adaptive-connect/overlay/cli_adaptive_test.go.txt" "$tmp/core/cmd/adaptive_cli_test.go"
+cp "$ROOT/adaptive-connect/overlay/selector_pool.go.txt" "$sing/protocol/group/adaptive_pool.go"
+cp "$ROOT/adaptive-connect/overlay/selector_pool_test.go.txt" "$sing/protocol/group/adaptive_pool_test.go"
+cp "$ROOT/adaptive-connect/overlay/cli_mux.go.txt" "$tmp/core/cmd/adaptive_mux.go"
+cp "$ROOT/adaptive-connect/overlay/cli_mux_test.go.txt" "$tmp/core/cmd/adaptive_mux_test.go"
+cp "$ROOT/adaptive-connect/overlay/selector_mux.go.txt" "$sing/protocol/group/adaptive_mux.go"
+cp "$ROOT/adaptive-connect/overlay/selector_mux_test.go.txt" "$sing/protocol/group/adaptive_mux_test.go"
+cp "$ROOT/adaptive-connect/overlay/selector_history.go.txt" "$sing/protocol/group/adaptive_history.go"
+cp "$ROOT/adaptive-connect/overlay/selector_history_test.go.txt" "$sing/protocol/group/adaptive_history_test.go"
+cp "$ROOT/adaptive-connect/overlay/selector_diagnostic.go.txt" "$sing/protocol/group/adaptive_diagnostic.go"
+cp "$ROOT/adaptive-connect/overlay/selector_diagnostic_test.go.txt" "$sing/protocol/group/adaptive_diagnostic_test.go"
+cp "$ROOT/adaptive-connect/overlay/selector_physical.go.txt" "$sing/protocol/group/adaptive_physical.go"
+cp "$ROOT/adaptive-connect/overlay/selector_physical_linux.go.txt" "$sing/protocol/group/adaptive_physical_linux.go"
+cp "$ROOT/adaptive-connect/overlay/selector_physical_stub.go.txt" "$sing/protocol/group/adaptive_physical_stub.go"
+cp "$ROOT/adaptive-connect/overlay/selector_physical_test.go.txt" "$sing/protocol/group/adaptive_physical_test.go"
+cp "$ROOT/adaptive-connect/overlay/cli_diagnostic.go.txt" "$tmp/core/cmd/adaptive_diagnostic.go"
+cp "$ROOT/adaptive-connect/overlay/cli_diagnostic_test.go.txt" "$tmp/core/cmd/adaptive_diagnostic_test.go"
+cp "$ROOT/adaptive-connect/overlay/selector_fingerprint.go.txt" "$sing/protocol/group/adaptive_fingerprint.go"
+cp "$ROOT/adaptive-connect/overlay/selector_fingerprint_test.go.txt" "$sing/protocol/group/adaptive_fingerprint_test.go"
 python3 - "$sing/protocol/group/selector.go" "$sing/protocol/group/urltest.go" "$tmp/core/cmd/cmd_sing_run.go" "$sing/route/route.go" <<'PY'
 import pathlib
 import sys
@@ -201,9 +201,7 @@ if [[ "$build" == true ]]; then
   done
   python3 "$ROOT/scripts/smoke-anti-dpi-cli.py" "$out/$name" | tee "$out/$name.smoke.txt"
   cp "$ROOT/scripts/smoke-anti-dpi-cli.py" "$out/smoke-anti-dpi-cli.py"
-  cp "$ROOT/migration/adaptive-connect/testdata/policy-v1.json" "$out/adaptive-connect-v1.disabled.json"
-  cp "$ROOT/migration/adaptive-connect/README.md" "$out/ANTI-DPI.md"
-  cp "$ROOT/migration/adaptive-connect/TESTING-RU.md" "$out/TESTING-RU.md"
+  cp "$ROOT/adaptive-connect/policy/testdata/policy-v1.json" "$out/adaptive-connect-v1.disabled.json"
   cat > "$out/$name.sources.txt" <<PROVENANCE
 Experimental Anti-DPI CLI; not a stable release
 Version: $candidate_version
@@ -212,7 +210,7 @@ Hiddify Core: $CORE_URL @ $CORE_SHA
 Hiddify sing-box: $SING_URL @ $SING_SHA
 ray2sing: $RAY_URL @ $RAY_SHA
 Patched baseline trees: core=$CORE_TREE sing-box=$SING_TREE ray2sing=$RAY_TREE
-Overlay: migration/anti-dpi-overlay and migration/adaptive-connect at $revision
+Overlay: adaptive-connect/overlay and adaptive-connect/policy at $revision
 Build: linux/amd64 CGO_ENABLED=0
 CLI tags: $tags
 Toolchain: $(go version)
