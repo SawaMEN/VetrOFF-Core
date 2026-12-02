@@ -298,7 +298,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: SawaMEN/hiddify-app
-          ref: f250e69bd2b6e8cccf9cfdf00ae4da00f8d76711
+          ref: 29093dff04b2e8978e27da839143ed5a56b3a1d2
           path: adaptive-app
           persist-credentials: false
       - uses: actions/download-artifact@v4

@@ -44,7 +44,7 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
 - [x] Add explicit one-shot diagnostic CLI and local v1 JSON report export candidate.
 - [x] Add explicitly selected diagnostic-only uTLS browser presets to the existing Siberian-style report contract.
 - [ ] Verify physical socket binding on real hardware, additional platforms, GUI report export, real tunnel DNS/socket behavior and live uTLS profile handshakes.
-  [Authenticated DNS-over-TLS, dual-stack pinned HTTPS and Chrome, Firefox and Safari uTLS handshakes passed through a local VLESS server](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46358668073). A native API now returns the connectivity report for the GUI. File export and physical test results remain open.
+  [Authenticated DNS-over-TLS, dual-stack pinned HTTPS and Chrome, Firefox and Safari uTLS handshakes passed through a local VLESS server](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46358668073). macOS now has a tunnel diagnostics and local JSON export UI in the experimental branch. Its build and device checks, Android export and physical test results remain open.
 - [x] Add explicit single-address TCP/TLS/HTTPS diagnosis without DNS resolution, with separate report kind.
 - [x] Add single-address report import in 3x-ui Anti-DPI.
 - [ ] Review additional DPI-CH-specific tests and validate real network behavior.
@@ -55,8 +55,8 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
   [VLESS with yamux, h2mux, smux and rmux, plus Trojan TLS with yamux](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46358668073), passed against local sing-box servers. The reviewed bridge supports plain TCP with sing-mux-compatible peers.
 - [x] Add opt-in logical connection budget candidate with race-safe reservations.
 - [x] Wire optional logical TCP budget into Selector dial/close and interrupt lifecycle in overlay.
-- [ ] Verify integrated budget tests, real transport resource usage and broader routing coverage.
-  [Lease cleanup, network reset and the 32-connection limit and recovery through VLESS passed](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46358286223/job/141649665727). The socket measurement fixture now uses two plain profiles so an idle MUX session cannot mask data socket cleanup. The updated socket assertion still needs a CI result.
+- [x] Verify integrated budget tests, real transport resource usage and broader routing coverage.
+  [The VLESS fixture passed the explicit route, 32-connection limit, recovery and transport socket cleanup checks](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46360303096/job/141656479504). The integrated suite also verifies lease cleanup and network reset.
 - [x] Add bounded opt-in in-memory availability history and probe ordering candidate.
 - [x] Bind random attachment/profile and network-epoch identities to actual URLTest worker history and probe ordering in overlay.
 - [ ] Verify history integration CI, stable platform identity recognition if available, and GUI display/clear controls.
