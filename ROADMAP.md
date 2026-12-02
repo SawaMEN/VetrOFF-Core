@@ -44,7 +44,7 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
 - [x] Add explicit one-shot diagnostic CLI and local v1 JSON report export candidate.
 - [x] Add explicitly selected diagnostic-only uTLS browser presets to the existing Siberian-style report contract.
 - [ ] Verify physical socket binding on real hardware, additional platforms, GUI report export, real tunnel DNS/socket behavior and live uTLS profile handshakes.
-  [Authenticated DNS-over-TLS, dual-stack pinned HTTPS and Chrome, Firefox and Safari uTLS handshakes passed through a local VLESS server](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46358668073). macOS now has a tunnel diagnostics and local JSON export UI in the experimental branch. Its build and device checks, Android export and physical test results remain open.
+  [Authenticated DNS-over-TLS, dual-stack pinned HTTPS and Chrome, Firefox and Safari uTLS handshakes passed through a local VLESS server](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46358668073). Both experimental clients implement user-triggered tunnel diagnostics and JSON export. Their current builds and device checks, including physical binding, remain open.
 - [x] Add explicit single-address TCP/TLS/HTTPS diagnosis without DNS resolution, with separate report kind.
 - [x] Add single-address report import in 3x-ui Anti-DPI.
 - [ ] Review additional DPI-CH-specific tests and validate real network behavior.
@@ -69,6 +69,7 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
 - [ ] Verify CLI compilation and real tunnel switching; bind Hiddify GUI lifecycle, platform notifications and actual transport cleanup.
   Linux CLI build, local encrypted failover and process cleanup passed in [CI](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46302452055). The [Android ARM64 ADB checker](migration/consumer-integration.md#android-arm64-lifecycle-capture) records physical network changes and VPN interface and route cleanup for the verified APK. Device results remain open.
 - [ ] Validate candidate builds and real network behavior before promotion.
+  The candidate workflow combines the local matrix, CLI integration and both native app builds in one verification job. Promotion also needs acceptance on owned test infrastructure and physical devices.
 
 - [x] Add deterministic Go runtime report serialization and reverse panel policy contract tests.
 - [x] Confirm cross-repository CI against the pinned core commit (3x-ui run 45489515079; repeated after synchronization in run 45490030662).

@@ -88,6 +88,12 @@ Omit profile URLs, probe URLs, device network identifiers and credentials.
 | Tunnel failover | Confirm traffic via the initial tunnel. Stop that owned server and confirm that a new connection reaches the backup. Record the behavior of a connection opened before the failure separately. |
 | Network change | Switch between available Wi-Fi, Ethernet or mobile data while connected. Confirm that fresh connections and fresh observations use the new path. Record any stale observation counted as a fresh result. |
 | Tunnel restart | Stop the VPN and verify removal of its interface and routes. Start a new tunnel instance and confirm that observations from the previous session are absent. Record results before new probes can repopulate the view. |
+| Connectivity report | On Android open Adaptive Connect settings. On macOS open Diagnostics. With the VPN connected, enter the owned test hostname and the pinned DNS-over-TLS address and certificate hostname, give consent and run the check. Save the report as JSON. Confirm version 1, kind `connectivity`, scope `client-tunnel`, and the expected DNS, TCP, TLS and HTTP outcomes for the test server. Repeat with a deliberately incorrect resolver certificate hostname to confirm the resolver failure is reported. |
+
+Use the **Adaptive Connect candidate build verification** job as the build
+result for the exact revision under test. Record device results separately.
+The connectivity JSON includes the tested hostname and IPs. For acceptance
+records, keep only the relevant outcomes and omit endpoint identifiers.
 
 #### Android ARM64 lifecycle capture
 
