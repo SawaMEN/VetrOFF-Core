@@ -67,7 +67,7 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
 - [x] Add explicit post-start Selector owner, real URLTest batch call, InterfaceUpdated reset, manual pause/resume and close hooks in overlay.
 - [x] Add explicit local srun policy file and selector/probe flags; invoke the existing worker at bounded CLI cadence in the overlay.
 - [ ] Verify CLI compilation and real tunnel switching; bind Hiddify GUI lifecycle, platform notifications and actual transport cleanup.
-  Linux CLI build, local encrypted failover and process cleanup passed in [CI](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46302452055). The [Android ARM64 ADB checker](migration/consumer-integration.md#android-arm64-lifecycle-capture) records physical network changes and VPN interface and route cleanup for the verified APK. Device results remain open.
+  Linux CLI build, local encrypted failover and process cleanup passed in [CI](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46302452055). The [Android ARM64 ADB checker](migration/consumer-integration.md#android-arm64-lifecycle-capture) records physical network changes and VPN interface and route cleanup for the verified APK. The [macOS ARM64 checker](migration/consumer-integration.md#macos-arm64-lifecycle-capture) observes a newly routed tunnel interface and its cleanup. Device results remain open.
 - [ ] Validate candidate builds and real network behavior before promotion.
   The candidate workflow combines the local matrix, CLI integration and both native app builds in one verification job. Promotion also needs acceptance on owned test infrastructure and physical devices.
 

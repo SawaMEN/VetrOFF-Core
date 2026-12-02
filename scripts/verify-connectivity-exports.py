@@ -2,6 +2,7 @@
 """Verify exported v1 tunnel reports without printing endpoint identifiers."""
 
 import argparse
+from datetime import datetime
 import json
 from pathlib import Path
 
@@ -21,7 +22,10 @@ def load_report(path):
     families = report["families"]
     if [family["family"] for family in families] != ["ip4", "ip6"]:
         raise ValueError("expected IPv4 and IPv6 records")
-    return report["host"], families
+    checked_at = datetime.fromisoformat(report["checkedAt"])
+    if checked_at.utcoffset() is None:
+        raise ValueError("checkedAt must include a timezone")
+    return report["host"], checked_at, families
 
 
 def reachable_families(families, status):
@@ -49,11 +53,13 @@ def main():
         parser.error("--http-status must be between 200 and 599")
 
     try:
-        before_host, before = load_report(args.before)
-        after_host, after = load_report(args.after)
-        wrong_host, wrong = load_report(args.wrong_resolver)
+        before_host, before_time, before = load_report(args.before)
+        after_host, after_time, after = load_report(args.after)
+        wrong_host, wrong_time, wrong = load_report(args.wrong_resolver)
         if before_host != after_host or before_host != wrong_host:
             parser.exit(1, "The reports do not use the same test hostname.\n")
+        if not before_time < after_time < wrong_time:
+            parser.exit(1, "Export three separate checks in order: before, after, wrong resolver.\n")
         before_reached = reachable_families(before, args.http_status)
         after_reached = reachable_families(after, args.http_status)
         if not before_reached or not after_reached:

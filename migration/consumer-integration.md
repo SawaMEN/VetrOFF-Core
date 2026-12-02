@@ -131,3 +131,19 @@ types without the device serial, network names, addresses or raw Android
 diagnostics. The operator still checks application traffic and history
 through the UI. Android builds with a different connectivity dump format
 report an incomplete check.
+
+#### macOS ARM64 lifecycle capture
+
+Use the signed and provisioned app and PacketTunnel described above. Keep
+other tunnels unchanged during the check and record the app and core
+revisions from the build. With Python 3.11 or later available, run:
+
+```bash
+python3 scripts/check_macos_vpn_lifecycle.py --output macos-vpn-lifecycle.json
+```
+
+The checker observes one new `utun` interface with routes when you connect
+VetrOFF and confirms that the interface and its IPv4/IPv6 routes disappear
+when you disconnect. Existing interfaces are excluded from attribution.
+Keep the network switch and post-switch endpoint check in the separate
+diagnostic export procedure above.

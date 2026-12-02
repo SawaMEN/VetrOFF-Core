@@ -17,6 +17,8 @@ on:
       - 'scripts/smoke-anti-dpi-cli.py'
       - 'scripts/check_android_vpn_lifecycle.py'
       - 'scripts/test_android_vpn_lifecycle.py'
+      - 'scripts/check_macos_vpn_lifecycle.py'
+      - 'scripts/test_macos_vpn_lifecycle.py'
       - 'migration/anti-dpi-overlay/**'
       - '.github/workflows/adaptive-connect.yml'
   workflow_dispatch:
@@ -33,7 +35,7 @@ jobs:
           go-version: '1.26.x'
           cache: false
       - run: bash scripts/test-adaptive-connect.sh
-      - run: python3 -m unittest discover -s scripts -p test_android_vpn_lifecycle.py
+      - run: python3 -m unittest discover -s scripts -p 'test_*_vpn_lifecycle.py'
 
   integration:
     runs-on: ubuntu-24.04
@@ -314,6 +316,14 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: candidate-source
+          persist-credentials: false
+      - name: Verify the lifecycle checker can read macOS routes
+        run: |
+          cd candidate-source/scripts
+          python3 -c 'from check_macos_vpn_lifecycle import observe; observe()'
       - uses: actions/checkout@v4
         with:
           repository: SawaMEN/hiddify-app
