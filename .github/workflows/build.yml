@@ -153,7 +153,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: SawaMEN/3x-ui
-          ref: f8a1f8a4ac2b7541e5cc20ad09c8da3753a9d335
+          ref: 3f16499b0f6c99970c51b0c52abaea78399e3627
           path: .build/panel-contract
           persist-credentials: false
       - name: Set up panel Go toolchain
