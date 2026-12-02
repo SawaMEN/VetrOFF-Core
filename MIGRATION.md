@@ -39,3 +39,18 @@ the AAR through a client build.
 
 Before publishing 0.1.1, verify the build matrix, traffic tests, and the panel
 and client migration and rollback paths.
+
+## 0.1.2: legacy WARP configuration compatibility
+
+Legacy MASQUE outbounds with an explicit non-null profile and no enrolled device
+are converted in memory to WARP endpoints in MASQUE mode. No user file is
+rewritten. Tags, default route, registration credentials, detours, cache identity,
+MTU, TLS and transport options are retained. Explicit vhttp takes precedence;
+otherwise use_http2 true maps to h2 and false/absent maps to auto. Device-based
+MASQUE remains unchanged. A missing profile still requires an enrolled device.
+The old cache opt-out maps to the global store_warp_config if no explicit new
+policy exists. The existing profile pool handles supported historical cache entries.
+Back up the panel database, configuration and cache before upgrading; live
+registration and production cache reuse still require verification.
+The additional patch is recorded in the prepared-source tree lock. CI tests both
+WARP schemas and the panel WireGuard translation.
