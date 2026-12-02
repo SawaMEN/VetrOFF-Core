@@ -124,6 +124,7 @@ apply_series masterdns "$mdns" "$mdns_base" "$mdns_base"
 mdns_tree=$(verify_patched_tree "$mdns" "$mdns_base" "$mdns_base" "$mdns_expected")
 
 cat > "$ROOT/.build/prepared-sources.lock" <<LOCK
+SOURCE_MODE=${VETROFF_SOURCE_MODE:-locked}
 CORE_SHA=$core
 SING_SHA=$sing
 RAY_SHA=$ray

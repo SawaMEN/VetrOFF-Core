@@ -187,11 +187,16 @@ jobs:
         with:
           distribution: zulu
           java-version: '17'
+      - uses: android-actions/setup-android@v3
+        if: matrix.target == 'android-arm64'
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
       - name: Install Android NDK
         if: matrix.target == 'android-arm64'
         run: |
-          sdkmanager "ndk;28.2.13676358" "platforms;android-24"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          sdkmanager "ndk;30.0.16248370" "platforms;android-24"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
       - name: Install MinGW
         if: matrix.target == 'windows-amd64'
         run: sudo apt-get update && sudo apt-get install -y mingw-w64

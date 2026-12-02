@@ -13,6 +13,8 @@ case "$target" in
     make NAIVE=1 CODE_VERSION="$code_version" android-arm64
     test -s bin/hiddify-core.aar
     unzip -tq bin/hiddify-core.aar
+    go run -mod=readonly ./cmd/internal/build_root
+    test -s bin/libhiddify-root.so
     ;;
   ios)
     make NAIVE=1 CODE_VERSION="$code_version" ios

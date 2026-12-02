@@ -40,7 +40,12 @@ assert_sha() {
 }
 
 verify_prepared_sources() {
+  local locked_revisions="$CORE_SHA $SING_SHA $RAY_SHA"
   source "$ROOT/.build/prepared-sources.lock"
+  if [[ "${SOURCE_MODE:-locked}" == locked && "$CORE_SHA $SING_SHA $RAY_SHA" != "$locked_revisions" ]]; then
+    echo 'Prepared sources use different source pins. Run scripts/prepare.sh again.' >&2
+    exit 1
+  fi
   assert_sha "$WORK" "$CORE_SHA"
   assert_sha "$WORK/hiddify-sing-box" "$SING_SHA"
   assert_sha "$WORK/ray2sing" "$RAY_SHA"
