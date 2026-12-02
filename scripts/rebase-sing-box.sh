@@ -45,8 +45,13 @@ git -C "$work" config user.email 'patch-rebase@users.noreply.github.com'
 local_commit=$(printf 'Local verified overlay\n' | git -C "$work" commit-tree "$local_tree" -p "$base")
 new_tree=$(git -C "$work" rev-parse "$target^{tree}")
 upstream_commit=$(printf 'New upstream snapshot\n' | git -C "$work" commit-tree "$new_tree" -p "$base")
+git -C "$work" reset --hard "$base" >/dev/null
 git -C "$work" checkout -q --detach "$upstream_commit"
 if ! git -C "$work" -c merge.conflictStyle=zdiff3 merge --no-ff --no-commit -X patience "$local_commit" 2>&1 | tee "$report/merge.log"; then
+  if [[ -z "$(git -C "$work" ls-files -u)" ]]; then
+    echo 'Merge failed without conflict stages' >&2
+    exit 1
+  fi
   python3 "$ROOT/scripts/resolve-singbox-rebase.py" "$work" "$report"
 fi
 if [[ -n "$(git -C "$work" ls-files -u)" ]]; then
