@@ -11,6 +11,8 @@ on:
       - 'scripts/prepare.sh'
       - 'scripts/_common.sh'
       - 'scripts/dependency-compat.sh'
+      - 'scripts/repair-openvpn-v5.sh'
+      - 'scripts/repair-openvpn-v5.py'
       - 'patches/dependencies/**'
   workflow_dispatch:
 permissions:
@@ -30,10 +32,11 @@ jobs:
           set -Eeuo pipefail
           target=$(cat patches/hiddify-sing-box/target-revision)
           bash scripts/rebase-sing-box.sh "$target"
+          bash scripts/repair-openvpn-v5.sh
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           if ! git diff --cached --quiet; then
-            git commit -m "build: rebase sing-box overlay onto ${target:0:12}"
+            git commit -m "build: verify sing-box overlay and OpenVPN repair on ${target:0:12}"
           fi
       - name: Upload source-only patch rebase evidence
         if: always()
