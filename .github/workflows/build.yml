@@ -7,7 +7,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [main]
+    branches: [main, upgrade/full-core-0.2]
     tags: ['v*']
   pull_request:
   schedule:
@@ -130,7 +130,11 @@ jobs:
       - name: Verify Naive HTTP/2 and HTTP/3 traffic through packaged CLI
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         timeout-minutes: 3
-        run: python3 scripts/smoke-naive-cli.py dist/vetroff-core-linux-amd64.bundle/vetroff-core-linux-amd64
+        run: |
+          package=$(mktemp -d)
+          tar -xzf dist/vetroff-core-linux-amd64.tar.gz -C "$package"
+          (cd "$package" && sha256sum -c SHA256SUMS)
+          python3 scripts/smoke-naive-cli.py "$package/vetroff-core-linux-amd64"
       - name: Verify encrypted TCP traffic through the built Linux CLI
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         timeout-minutes: 2
@@ -191,6 +195,18 @@ jobs:
       - name: Install MinGW
         if: matrix.target == 'windows-amd64'
         run: sudo apt-get update && sudo apt-get install -y mingw-w64
+      - name: Install macOS checksum tools
+        if: runner.os == 'macOS'
+        run: brew install coreutils
+      - name: Install OpenWrt package tools
+        if: matrix.target == 'openwrt'
+        run: |
+          mkdir -p "$RUNNER_TEMP/apk-tools"
+          docker run --rm -v "$RUNNER_TEMP/apk-tools:/mnt" alpine:edge sh -ec '
+            apk add --no-cache apk-tools-static
+            cp /sbin/apk.static /mnt/apk
+          '
+          echo "$RUNNER_TEMP/apk-tools" >> "$GITHUB_PATH"
       - name: Build native package
         env:
           TARGET: ${{ matrix.target }}
@@ -204,7 +220,7 @@ jobs:
 
   upstream-audit:
     name: Latest independent upstream patch compatibility
-    if: github.event_name == 'pull_request' && needs.sources.outputs.mode == 'locked'
+    if: (github.event_name == 'pull_request' || github.ref == 'refs/heads/upgrade/full-core-0.2') && needs.sources.outputs.mode == 'locked'
     needs: sources
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -243,6 +259,11 @@ jobs:
           pattern: vetroff-core-*
           path: release
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: release
+          merge-multiple: true
       - name: Publish version with binaries
         env:
           GH_TOKEN: ${{ github.token }}
@@ -262,11 +283,17 @@ jobs:
             exit 0
           fi
           mkdir publish
-          for name in vetroff-core-darwin-amd64 vetroff-core-darwin-arm64 vetroff-core-linux-amd64.tar.gz vetroff-core-linux-arm64.tar.gz vetroff-core-windows-amd64.exe.tar.gz; do
+          assets=(
+            vetroff-core-darwin-amd64 vetroff-core-darwin-arm64
+            vetroff-core-linux-amd64.tar.gz vetroff-core-linux-arm64.tar.gz vetroff-core-windows-amd64.exe.tar.gz
+            native-android-arm64.tar.gz native-ios.tar.gz native-macos.tar.gz
+            native-linux-amd64.tar.gz native-linux-arm64.tar.gz native-windows-amd64.tar.gz native-openwrt.tar.gz
+          )
+          for name in "${assets[@]}"; do
             (cd release && sha256sum -c "$name.sha256")
             test -s "release/$name"
             cp "release/$name" "publish/$name"
           done
-          (cd publish && sha256sum vetroff-core-* > SHA256SUMS && sha256sum -c SHA256SUMS)
+          (cd publish && sha256sum "${assets[@]}" > SHA256SUMS && sha256sum -c SHA256SUMS)
           gh release create "$tag" publish/* --target "$GITHUB_SHA" \
             --title "VetrOFF-Core $version" --generate-notes

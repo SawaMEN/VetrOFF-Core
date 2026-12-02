@@ -36,6 +36,7 @@ case "$target" in
     ;;
   openwrt)
     # The upstream OpenWrt target intentionally excludes Cronet on constrained routers.
+    need apk
     for arch in amd64 arm64; do
       wrt_arch=x86_64
       [[ "$arch" != arm64 ]] || wrt_arch=aarch64_generic
@@ -45,10 +46,15 @@ case "$target" in
       GOOS=linux GOARCH="$arch" CGO_ENABLED=0 go build -mod=readonly -trimpath \
         -tags "$tags" -ldflags "-s -w -checklinkname=0 $code_version" -o "$binary" ./cmd/main
       make openwrt-packages WRT_ARCH="$wrt_arch" WRT_BINARY="$binary" WRT_VERSION="$version"
-      find "bin/openwrt/$wrt_arch" -name '*.ipk' -type f | grep -q .
+      test -n "$(find "bin/openwrt/$wrt_arch" -name '*.ipk' -type f -print -quit)"
+      test -n "$(find "bin/openwrt/$wrt_arch" -name '*.apk' -type f -print -quit)"
+      test -s "bin/openwrt/$wrt_arch/packages.adb"
     done
     ;;
   *) echo "Unsupported native target: $target" >&2; exit 1 ;;
 esac
 git diff --exit-code -- go.mod go.sum
-tar -C bin -czf "$DIST/native-$target.tar.gz" .
+cp "$ROOT/.build/prepared-sources.lock" bin/VETROFF-SOURCES.lock
+archive="native-$target.tar.gz"
+tar -C bin -czf "$DIST/$archive" .
+(cd "$DIST" && sha256sum "$archive" > "$archive.sha256")

@@ -33,16 +33,12 @@ gitlink() {
   git -C "$WORK" rev-parse "HEAD:$1"
 }
 
-sing=$(gitlink hiddify-sing-box)
 if [[ "${VETROFF_SOURCE_MODE:-locked}" == locked ]]; then
-  if [[ "$sing" != "$SING_SHA" ]]; then
-    echo 'The sing-box submodule must match the original Core gitlink' >&2
-    exit 1
-  fi
+  sing=$SING_SHA
   ray=$RAY_SHA
 else
   ray=${VETROFF_UPSTREAM_RAY_SHA:-$(gitlink ray2sing)}
-  sing=${VETROFF_UPSTREAM_SING_SHA:-$sing}
+  sing=${VETROFF_UPSTREAM_SING_SHA:-$(gitlink hiddify-sing-box)}
   [[ "$sing" =~ ^[0-9a-f]{40}$ && "$ray" =~ ^[0-9a-f]{40}$ ]] || exit 1
 fi
 
@@ -84,7 +80,8 @@ verify_patched_tree() {
 failed_components=()
 apply_series hiddify-core "$WORK" "$core" "$CORE_SHA" || failed_components+=(hiddify-core)
 checkout_source "$WORK/hiddify-sing-box" "$SING_URL" "$sing"
-apply_series hiddify-sing-box "$WORK/hiddify-sing-box" "$sing" "$SING_SHA" || failed_components+=(hiddify-sing-box)
+sing_patch_base=$(< "$ROOT/patches/hiddify-sing-box/base-revision")
+apply_series hiddify-sing-box "$WORK/hiddify-sing-box" "$sing" "$sing_patch_base" || failed_components+=(hiddify-sing-box)
 checkout_source "$WORK/ray2sing" "$RAY_URL" "$ray"
 apply_series ray2sing "$WORK/ray2sing" "$ray" "$RAY_SHA" || failed_components+=(ray2sing)
 if (( ${#failed_components[@]} > 0 )); then
@@ -94,6 +91,8 @@ if (( ${#failed_components[@]} > 0 )); then
     echo
     echo "Source mode: ${VETROFF_SOURCE_MODE:-locked}"
     echo "Hiddify Core revision: $core"
+    echo "Hiddify sing-box revision: $sing"
+    echo "ray2sing revision: $ray"
     echo "Affected components: ${failed_components[*]}"
     echo
     for component in "${failed_components[@]}"; do

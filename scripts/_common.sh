@@ -45,7 +45,19 @@ verify_prepared_sources() {
   assert_sha "$WORK/hiddify-sing-box" "$SING_SHA"
   assert_sha "$WORK/ray2sing" "$RAY_SHA"
   assert_sha "$WORK/hiddify-sing-box/replace/MasterDnsVPN" "$MASTERDNS_SHA"
-  [[ "$(git -C "$WORK/hiddify-sing-box/replace/MasterDnsVPN" write-tree)" == "$MASTERDNS_TREE" ]]
+  assert_source_tree "$WORK" "$CORE_TREE"
+  assert_source_tree "$WORK/hiddify-sing-box" "$SING_TREE"
+  assert_source_tree "$WORK/ray2sing" "$RAY_TREE"
+  assert_source_tree "$WORK/hiddify-sing-box/replace/MasterDnsVPN" "$MASTERDNS_TREE"
+}
+
+assert_source_tree() {
+  local actual
+  actual=$(git -C "$1" write-tree)
+  if [[ "$actual" != "$2" ]]; then
+    echo "Prepared tree mismatch at $1: actual=$actual expected=$2" >&2
+    exit 1
+  fi
 }
 
 cli_tags() {

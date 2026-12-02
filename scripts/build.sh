@@ -72,7 +72,7 @@ PROVENANCE
 if [[ "$GOOS/$GOARCH" == linux/amd64 && "$(uname -sm)" == 'Linux x86_64' ]]; then
   if [[ "$VETROFF_NAIVE" == 1 ]]; then
     printf '%s\n' '{"outbounds":[{"type":"naive","tag":"cronet-check","server":"127.0.0.1","server_port":443,"username":"build-check","password":"build-check","tls":{"enabled":true}}]}' > "$DIST/$name.bundle/naive-check.json"
-    (cd "$DIST/$name.bundle" && "./$name" check -c naive-check.json)
+    (cd "$DIST/$name.bundle" && LD_LIBRARY_PATH="$PWD${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "./$name" check -c naive-check.json)
   fi
   "$DIST/$name" version | tee "$DIST/$name.version.txt"
   grep -Fx "VetrOFF-Core $version" "$DIST/$name.version.txt"

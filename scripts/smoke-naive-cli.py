@@ -62,7 +62,8 @@ def run(binary, quic):
         profile = folder / "profile.json"
         profile.write_text(json.dumps(config), encoding="utf-8")
         env = os.environ.copy()
-        env["LD_LIBRARY_PATH"] = str(binary.parent) + ":" + env.get("LD_LIBRARY_PATH", "")
+        library_path = env.get("LD_LIBRARY_PATH")
+        env["LD_LIBRARY_PATH"] = f"{binary.parent}:{library_path}" if library_path else str(binary.parent)
         try:
             subprocess.run([str(binary), "check", "-c", str(profile)], env=env, check=True, timeout=20)
             with (folder / "core.log").open("w+") as log:
