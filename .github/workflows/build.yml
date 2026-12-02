@@ -23,6 +23,8 @@ jobs:
     outputs:
       mode: ${{ steps.select.outputs.mode }}
       core: ${{ steps.select.outputs.core }}
+      sing: ${{ steps.select.outputs.sing }}
+      ray: ${{ steps.select.outputs.ray }}
     steps:
       - uses: actions/checkout@v4
       - id: select
@@ -32,7 +34,10 @@ jobs:
         run: |
           if [[ "$EVENT" == schedule || "$CHECK_UPSTREAM" == true ]]; then
             core=$(bash scripts/check-upstream.sh)
-            printf 'mode=upstream\ncore=%s\n' "$core" >> "$GITHUB_OUTPUT"
+            sing=$(git ls-remote --exit-code https://github.com/hiddify/hiddify-sing-box.git refs/heads/v5 | cut -f1)
+            ray=$(git ls-remote --exit-code https://github.com/hiddify/ray2sing.git refs/heads/main | cut -f1)
+            for sha in "$core" "$sing" "$ray"; do [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1; done
+            printf 'mode=upstream\ncore=%s\nsing=%s\nray=%s\n' "$core" "$sing" "$ray" >> "$GITHUB_OUTPUT"
           else
             echo 'mode=locked' >> "$GITHUB_OUTPUT"
           fi
@@ -48,6 +53,8 @@ jobs:
         env:
           VETROFF_SOURCE_MODE: ${{ needs.sources.outputs.mode }}
           VETROFF_UPSTREAM_CORE_SHA: ${{ needs.sources.outputs.core }}
+          VETROFF_UPSTREAM_SING_SHA: ${{ needs.sources.outputs.sing }}
+          VETROFF_UPSTREAM_RAY_SHA: ${{ needs.sources.outputs.ray }}
         run: |
           if ! bash scripts/prepare.sh; then
             if [[ -f .build/patch-report.md ]]; then
@@ -78,6 +85,8 @@ jobs:
         env:
           VETROFF_SOURCE_MODE: ${{ needs.sources.outputs.mode }}
           VETROFF_UPSTREAM_CORE_SHA: ${{ needs.sources.outputs.core }}
+          VETROFF_UPSTREAM_SING_SHA: ${{ needs.sources.outputs.sing }}
+          VETROFF_UPSTREAM_RAY_SHA: ${{ needs.sources.outputs.ray }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: .build/hiddify-core/go.mod
@@ -91,12 +100,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { goos: linux, goarch: amd64 }
-          - { goos: linux, goarch: arm64 }
-          - { goos: windows, goarch: amd64 }
-          - { goos: darwin, goarch: arm64 }
-          - { goos: darwin, goarch: amd64 }
-    runs-on: ubuntu-24.04
+          - { goos: linux, goarch: amd64, runner: ubuntu-24.04 }
+          - { goos: linux, goarch: arm64, runner: ubuntu-24.04 }
+          - { goos: windows, goarch: amd64, runner: ubuntu-24.04 }
+          - { goos: darwin, goarch: arm64, runner: macos-15 }
+          - { goos: darwin, goarch: amd64, runner: macos-15-intel }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
@@ -104,15 +113,20 @@ jobs:
         env:
           VETROFF_SOURCE_MODE: ${{ needs.sources.outputs.mode }}
           VETROFF_UPSTREAM_CORE_SHA: ${{ needs.sources.outputs.core }}
+          VETROFF_UPSTREAM_SING_SHA: ${{ needs.sources.outputs.sing }}
+          VETROFF_UPSTREAM_RAY_SHA: ${{ needs.sources.outputs.ray }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: .build/hiddify-core/go.mod
           cache-dependency-path: .build/hiddify-core/go.sum
+      - name: Install macOS checksum tools
+        if: matrix.goos == 'darwin'
+        run: brew install coreutils
       - run: bash scripts/build.sh --reuse-sources
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: '0'
+          VETROFF_NAIVE: '1'
       - name: Verify encrypted TCP traffic through the built Linux CLI
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         timeout-minutes: 2
@@ -126,7 +140,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: vetroff-core-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: dist/vetroff-core-${{ matrix.goos }}-${{ matrix.goarch }}*
+          path: |
+            dist/vetroff-core-${{ matrix.goos }}-${{ matrix.goarch }}*
+            !dist/*.bundle/**
           if-no-files-found: error
           retention-days: 7
 
@@ -164,7 +180,7 @@ jobs:
             exit 0
           fi
           mkdir publish
-          for name in vetroff-core-darwin-amd64 vetroff-core-darwin-arm64 vetroff-core-linux-amd64 vetroff-core-linux-arm64 vetroff-core-windows-amd64.exe; do
+          for name in vetroff-core-darwin-amd64 vetroff-core-darwin-arm64 vetroff-core-linux-amd64.tar.gz vetroff-core-linux-arm64.tar.gz vetroff-core-windows-amd64.exe.tar.gz; do
             (cd release && sha256sum -c "$name.sha256")
             test -s "release/$name"
             cp "release/$name" "publish/$name"

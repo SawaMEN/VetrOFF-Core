@@ -50,7 +50,10 @@ verify_prepared_sources() {
 
 cli_tags() {
   local tags
-  tags="$(make -s print-CLI_TAGS NAIVE=0)"
+  tags="$(make -s print-CLI_TAGS NAIVE="${VETROFF_NAIVE:-0}")"
+  if [[ "${VETROFF_NAIVE:-0}" == 1 && "${GOOS:-linux}" != darwin ]]; then
+    tags="$tags,with_purego"
+  fi
   if [[ "${GOOS:-linux}" == windows ]]; then
     tags="${tags//tfogo_checklinkname0,/}"
     tags="${tags//,tfogo_checklinkname0/}"

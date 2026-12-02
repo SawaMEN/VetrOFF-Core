@@ -41,7 +41,9 @@ if [[ "${VETROFF_SOURCE_MODE:-locked}" == locked ]]; then
   fi
   ray=$RAY_SHA
 else
-  ray=$(gitlink ray2sing)
+  ray=${VETROFF_UPSTREAM_RAY_SHA:-$(gitlink ray2sing)}
+  sing=${VETROFF_UPSTREAM_SING_SHA:-$sing}
+  [[ "$sing" =~ ^[0-9a-f]{40}$ && "$ray" =~ ^[0-9a-f]{40}$ ]] || exit 1
 fi
 
 apply_series() {
