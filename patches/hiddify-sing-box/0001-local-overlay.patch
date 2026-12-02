@@ -31898,7 +31898,7 @@ index 0000000000000000000000000000000000000000..ac90722dd4a117045278b1c75a6707fa
 +	return net.ListenPacket("udp", "127.0.0.1:0")
 +}
 diff --git a/protocol/openvpn/client.go b/protocol/openvpn/client.go
-index 5b057d21e3cb8c33a870687c5c9094bcfb2c0aca..2ac92d6dc361421bbbc8dccdd2045faebb1c161d 100644
+index 5b057d21e3cb8c33a870687c5c9094bcfb2c0aca..a518384f35c4851b62e54b6980f1b46c5c4d8a6d 100644
 --- a/protocol/openvpn/client.go
 +++ b/protocol/openvpn/client.go
 @@ -21,7 +21,7 @@ import (
@@ -31910,7 +31910,7 @@ index 5b057d21e3cb8c33a870687c5c9094bcfb2c0aca..2ac92d6dc361421bbbc8dccdd2045fae
  	"github.com/sagernet/sing-tun/gtcpip/header"
  	"github.com/sagernet/sing/common"
  	"github.com/sagernet/sing/common/buf"
-@@ -45,23 +45,25 @@ var (
+@@ -45,23 +45,23 @@ var (
  
  type ClientEndpoint struct {
  	endpointBase
@@ -31945,15 +31945,13 @@ index 5b057d21e3cb8c33a870687c5c9094bcfb2c0aca..2ac92d6dc361421bbbc8dccdd2045fae
 +	state             atomic.Pointer[clientState]
 +	dnsTransport      *DNSTransport
 +	deviceStarted     bool
-+	readLoopDone      chan struct{}
 +	statusAccess      sync.Mutex
 +	statusUpdated     chan struct{}
 +	terminalError     string
-+	challengeLoopDone chan struct{}
  }
  
  type clientState struct {
-@@ -78,11 +80,6 @@ type clientState struct {
+@@ -78,11 +78,6 @@ type clientState struct {
  func NewClientEndpoint(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.OpenVPNClientEndpointOptions) (adapter.Endpoint, error) {
  	loopContext, cancelLoop := context.WithCancel(ctx)
  	clientEndpoint := &ClientEndpoint{
@@ -31965,7 +31963,7 @@ index 5b057d21e3cb8c33a870687c5c9094bcfb2c0aca..2ac92d6dc361421bbbc8dccdd2045fae
  		ctx:           ctx,
  		loopContext:   loopContext,
  		cancelLoop:    cancelLoop,
-@@ -90,6 +87,11 @@ func NewClientEndpoint(ctx context.Context, router adapter.Router, logger log.Co
+@@ -90,6 +85,11 @@ func NewClientEndpoint(ctx context.Context, router adapter.Router, logger log.Co
  		statusUpdated: make(chan struct{}),
  		onDemand:      options.OnDemand,
  	}
@@ -31977,7 +31975,7 @@ index 5b057d21e3cb8c33a870687c5c9094bcfb2c0aca..2ac92d6dc361421bbbc8dccdd2045fae
  	success := false
  	defer func() {
  		if success {
-@@ -127,31 +129,26 @@ func NewClientEndpoint(ctx context.Context, router adapter.Router, logger log.Co
+@@ -127,23 +127,21 @@ func NewClientEndpoint(ctx context.Context, router adapter.Router, logger log.Co
  	if deviceMTU == 0 {
  		deviceMTU = ovpntransport.DefaultMTU
  	}
@@ -32015,130 +32013,8 @@ index 5b057d21e3cb8c33a870687c5c9094bcfb2c0aca..2ac92d6dc361421bbbc8dccdd2045fae
  		Configuration: device.Configuration{
  			MTU:     deviceMTU,
  			Address: clientOptions.Tunnel.LocalAddress,
- 		},
- 	}
--	clientOptions.IncomingPacketHeadroom = func() int {
--		return clientEndpoint.device.FrontHeadroom()
--	}
- 	client, err := ovpn.NewClient(clientOptions)
- 	if err != nil {
- 		return nil, err
-@@ -603,79 +600,42 @@ func (c *ClientEndpoint) uninstallDNSTransport(dnsTransport *DNSTransport) {
- }
- 
- func (c *ClientEndpoint) Start(stage adapter.StartStage, scope *adapter.Scope) error {
--	switch stage {
--	case adapter.StartStateInitialize:
--		scope.Add(func() error {
--			c.notifyStatusUpdated()
--			return nil
--		})
--		scope.Add(func() error {
--			c.cancelLoop()
--			return nil
--		})
-+	if stage == adapter.StartStateInitialize {
- 		c.deviceOptions.MemoryPressure = oomkiller.MemoryPressure(c.ctx)
- 		tunnelDevice, err := device.New(*c.deviceOptions)
- 		if err != nil {
- 			return err
- 		}
--		scope.Add(tunnelDevice.Close)
- 		tunnelDevice.SetPacketWriter(c.writePacketBuffers)
- 		c.device = tunnelDevice
-+		scope.Add(c.Close) // H
- 		c.deviceOptions = nil
--	case adapter.StartStatePostStart:
--		var loopGroup sync.WaitGroup
--		scope.Add(func() error {
--			loopGroup.Wait()
--			return nil
--		})
--		err := c.client.Start()
--		if err != nil {
--			return err
--		}
--		scope.Add(c.client.Close)
--		c.stateAccess.Lock()
--		c.updateState(func(state *clientState) {
--			state.started = true
--		})
--		c.stateAccess.Unlock()
--		scope.Add(func() error {
--			c.stateAccess.Lock()
--			c.updateState(func(state *clientState) {
--				state.started = false
--			})
--			c.stateAccess.Unlock()
--			return nil
--		})
--		loopGroup.Go(func() {
--			c.readLoop(scope.Context())
--		})
--		loopGroup.Go(func() {
--			c.watchChallenges(scope.Context())
--		})
-+		return nil
-+	}
-+	if stage != adapter.StartStatePostStart {
-+		return nil
- 	}
- 	return nil
- }
- 
--func (c *ClientEndpoint) readLoop(ctx context.Context) {
--	for {
--		packetBuffers, err := c.client.ReadDataPackets(ctx)
--		if err != nil {
--			if E.IsClosedOrCanceled(err) || ctx.Err() != nil {
--				return
--			}
--			c.logger.Error(E.Cause(err, "client terminated"))
--			c.setTerminalError(err)
--			return
--		}
--		err = c.device.WriteInboundBuffers(packetBuffers)
--		buf.ReleaseMulti(packetBuffers)
--		if err != nil {
--			err = E.Cause(err, "write packet to device")
--			c.logger.Error(err)
--			c.setTerminalError(err)
--			return
--		}
-+func (c *ClientEndpoint) Close() error {
-+	c.stateAccess.Lock()
-+	c.updateState(func(state *clientState) {
-+		state.started = false
-+	})
-+	readLoopDone := c.readLoopDone
-+	challengeLoopDone := c.challengeLoopDone
-+	c.stateAccess.Unlock()
-+	c.cancelLoop()
-+	err := common.Close(c.client, c.device)
-+	if readLoopDone != nil {
-+		<-readLoopDone
-+	}
-+	if challengeLoopDone != nil {
-+		<-challengeLoopDone
- 	}
-+	c.notifyStatusUpdated()
-+	return err
- }
- 
- func (c *ClientEndpoint) InterfaceUpdated(ctx context.Context) {
-@@ -687,9 +647,7 @@ func (c *ClientEndpoint) OnDemand() bool {
- }
- 
- func (c *ClientEndpoint) SetKeepIdleConnections(keep bool) {
--	if keep {
--		c.client.Resume()
--	} else {
-+	if !keep {
- 		c.client.Suspend()
- 	}
- }
 diff --git a/protocol/openvpn/server.go b/protocol/openvpn/server.go
-index f24f1bbb6a4eeb60c14e1383eb6c183818cf2f91..16e2cdcd6ca285869ac24a28343abd94b21bc701 100644
+index f24f1bbb6a4eeb60c14e1383eb6c183818cf2f91..2831a4f54d323b8bc962cf9252a61e260f3dc9f9 100644
 --- a/protocol/openvpn/server.go
 +++ b/protocol/openvpn/server.go
 @@ -22,7 +22,7 @@ import (
@@ -32247,18 +32123,16 @@ index f24f1bbb6a4eeb60c14e1383eb6c183818cf2f91..16e2cdcd6ca285869ac24a28343abd94
  			})
  			if dialerErr != nil {
  				return dialerErr
-@@ -249,10 +240,7 @@ func (s *ServerEndpoint) Start(stage adapter.StartStage, scope *adapter.Scope) e
+@@ -249,9 +240,6 @@ func (s *ServerEndpoint) Start(stage adapter.StartStage, scope *adapter.Scope) e
  	}
  	serverOptions.Transport.Listener = streamListener
  	serverOptions.Transport.PacketConn = packetConn
 -	serverOptions.NewOutboundQueue = func(write func(buffers []*buf.Buffer)) ovpn.OutboundQueue {
 -		return s.device.NewOutboundQueue(write)
 -	}
--	serverOptions.IncomingPacketHeadroom = s.device.FrontHeadroom
-+	serverOptions.DataChannel.PacketHeadroom = s.device.FrontHeadroom() // H: supported by sing-openvpn v5
+ 	serverOptions.IncomingPacketHeadroom = s.device.FrontHeadroom
  	server, err := ovpn.NewServer(serverOptions)
  	if err != nil {
- 		if packetConn != nil {
 @@ -687,11 +675,6 @@ func (s *ServerEndpoint) WritePackets(packets [][]byte) error {
  	return err
  }
@@ -32286,60 +32160,6 @@ index f24f1bbb6a4eeb60c14e1383eb6c183818cf2f91..16e2cdcd6ca285869ac24a28343abd94
 +	}
 +	return nil
 +}
-diff --git a/protocol/openvpn/status.go b/protocol/openvpn/status.go
-index 6e4032efc2e9dd64b7ddfd3eb325a73781050322..665472ca0f8477a22389292a829b2870a5b395d2 100644
---- a/protocol/openvpn/status.go
-+++ b/protocol/openvpn/status.go
-@@ -1,7 +1,6 @@
- package openvpn
- 
- import (
--	"context"
- 	"slices"
- 
- 	"github.com/sagernet/sing-box/adapter"
-@@ -74,41 +73,3 @@ func (c *ClientEndpoint) notifyStatusUpdatedLocked() {
- 	close(c.statusUpdated)
- 	c.statusUpdated = make(chan struct{})
- }
--
--func (c *ClientEndpoint) setTerminalError(err error) {
--	c.statusAccess.Lock()
--	c.terminalError = err.Error()
--	c.notifyStatusUpdatedLocked()
--	c.statusAccess.Unlock()
--}
--
--func (c *ClientEndpoint) watchChallenges(ctx context.Context) {
--	var loggedChallengeID string
--	for {
--		challengeUpdated := c.client.ChallengeUpdated()
--		challenge := c.client.PendingChallenge()
--		if challenge != nil && challenge.ID != loggedChallengeID {
--			loggedChallengeID = challenge.ID
--			c.logChallenge(challenge)
--		}
--		c.notifyStatusUpdated()
--		select {
--		case <-ctx.Done():
--			return
--		case <-challengeUpdated:
--		}
--	}
--}
--
--func (c *ClientEndpoint) logChallenge(challenge *ovpn.Challenge) {
--	switch challenge.Kind {
--	case ovpn.ChallengeCredentials:
--		c.logger.Info("waiting for credentials")
--	case ovpn.ChallengeSecret:
--		c.logger.Info("waiting for challenge response: ", challenge.Message)
--	case ovpn.ChallengeMessage:
--		c.logger.Info("authentication message: ", challenge.Message)
--	case ovpn.ChallengeOpenURL:
--		c.logger.Info("waiting for authentication: ", challenge.URL)
--	}
--}
 diff --git a/protocol/pingtunnel/outbound.go b/protocol/pingtunnel/outbound.go
 new file mode 100644
 index 0000000000000000000000000000000000000000..448e4f1e9398738220ce90f8a9a4dd7805233621
