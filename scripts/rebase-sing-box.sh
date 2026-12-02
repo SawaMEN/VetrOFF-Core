@@ -21,11 +21,13 @@ trap 'rm -rf -- "$scratch"' EXIT
 work="$scratch/source"
 git init -q "$work"
 git -C "$work" remote add origin "$url"
-git -C "$work" fetch --no-tags --depth=1 origin "$base"
-git -C "$work" fetch --no-tags --depth=1 origin "$target"
-if [[ "$patch_base" != "$base" ]]; then
-  git -C "$work" fetch --no-tags --depth=1 origin "$patch_base"
+# Fetch all required objects in one operation. Repeated shallow fetches of
+# ancestor revisions can race with Git's shallow-boundary update.
+refs=("$base:refs/vetroff/base" "$target:refs/vetroff/target")
+if [[ "$patch_base" != "$base" && "$patch_base" != "$target" ]]; then
+  refs+=("$patch_base:refs/vetroff/patch-base")
 fi
+git -C "$work" fetch --no-tags --depth=1 origin "${refs[@]}"
 git -C "$work" checkout -q --detach "$base"
 args=(--index --whitespace=nowarn)
 [[ "$patch_base" == "$base" ]] || args+=(--3way)
