@@ -12,10 +12,10 @@ export GOOS=linux GOARCH=amd64 CGO_ENABLED=0 VETROFF_NAIVE=1
 tags=$(cli_tags)
 report="$ROOT/.build/panel-source-contract.log"
 go test -mod=readonly -count=1 -timeout=8m -tags "$tags" -ldflags '-checklinkname=0' -v \
-  -run '^(TestXUIPanelAuthenticatedUserIsConnectionMetadata|TestXUIPanelHTTP1RoundTrip|TestXUIPanelSniffOverrideAction|TestBrokerOptionalWithoutConfig|TestBrokerOnlyRequiresCredentialsForLimitedIdentity|TestInvalidBrokerConfigurationFailsClosed)$' \
+  -run '^(TestXUIPanelAuthenticatedUserIsConnectionMetadata|TestXUIPanelHTTP1RoundTrip|TestXUIPanelSniffOverrideAction|TestBrokerOptionalWithoutConfig|TestBrokerOnlyRequiresCredentialsForLimitedIdentity|TestInvalidBrokerConfigurationFailsClosed|TestVetrOFFLegacyWARPProfileMigration|TestVetrOFFLegacyWARPImplicitTags|TestVetrOFFLegacyWARPLeavesNativeMASQUE)$' \
   github.com/sagernet/sing-box/experimental/clashapi/trafficontrol \
   github.com/sagernet/sing-box/option github.com/sagernet/sing-box/route/rule \
   github.com/sagernet/sing-box/internal/xuispeed | tee "$report"
-for test in TestXUIPanelAuthenticatedUserIsConnectionMetadata TestXUIPanelHTTP1RoundTrip TestXUIPanelSniffOverrideAction TestBrokerOptionalWithoutConfig TestBrokerOnlyRequiresCredentialsForLimitedIdentity TestInvalidBrokerConfigurationFailsClosed; do
+for test in TestXUIPanelAuthenticatedUserIsConnectionMetadata TestXUIPanelHTTP1RoundTrip TestXUIPanelSniffOverrideAction TestBrokerOptionalWithoutConfig TestBrokerOnlyRequiresCredentialsForLimitedIdentity TestInvalidBrokerConfigurationFailsClosed TestVetrOFFLegacyWARPProfileMigration TestVetrOFFLegacyWARPImplicitTags TestVetrOFFLegacyWARPLeavesNativeMASQUE; do
   grep -Fq -- "--- PASS: $test " "$report"
 done

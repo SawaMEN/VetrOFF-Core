@@ -114,6 +114,8 @@ sing_tree=$(verify_patched_tree "$WORK/hiddify-sing-box" "$sing" "$SING_SHA" "$S
 ray_tree=$(verify_patched_tree "$WORK/ray2sing" "$ray" "$RAY_SHA" "$RAY_TREE")
 # Verify the original rebased trees before applying the explicit dependency overlay.
 source "$ROOT/scripts/dependency-compat.sh"
+# Apply panel compatibility after verification of the base series.
+git -C "$WORK/hiddify-sing-box" apply --index --whitespace=nowarn "$ROOT/patches/hiddify-sing-box/panel-legacy-warp.patch"
 core_tree=$(git -C "$WORK" write-tree)
 sing_tree=$(git -C "$WORK/hiddify-sing-box" write-tree)
 git -C "$WORK/hiddify-sing-box" -c 'url.https://github.com/.insteadOf=git@github.com:' \

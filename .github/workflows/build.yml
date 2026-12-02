@@ -178,7 +178,7 @@ jobs:
           export LD_LIBRARY_PATH="$package${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           cd .build/panel-contract
           go test ./internal/hiddify -run '^(TestVetrOFFCandidatePanelContract|TestVetrOFFCandidateRawRuntimeAndStatistics|TestPinnedProtocolTransportMatrix)$' -count=1 -v -timeout=5m
-          go test ./internal/singbox -run '^(TestNativeOutboundBinaryMatrix|TestMASQUEBinaryConfig|TestVetrOFFWARPEndpointBinaryConfig)$' -count=1 -v -timeout=5m
+          go test ./internal/singbox -run '^(TestNativeOutboundBinaryMatrix|TestMASQUEBinaryConfig|TestWARPMASQUEBinaryConfig|TestVetrOFFWARPEndpointBinaryConfig|TestTranslateXrayWireGuardToEndpoint)$' -count=1 -v -timeout=5m
       - uses: actions/upload-artifact@v4
         with:
           name: vetroff-core-${{ matrix.goos }}-${{ matrix.goarch }}

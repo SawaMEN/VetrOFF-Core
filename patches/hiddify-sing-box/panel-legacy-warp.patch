@@ -1,0 +1,240 @@
+diff --git a/option/options.go b/option/options.go
+--- a/option/options.go
++++ b/option/options.go
+@@ -43,7 +43,10 @@
+ 	if err != nil {
+ 		return err
+ 	}
++	if err := migrateLegacyWARPMASQUE(ctx, o, content); err != nil {
++		return err
++	}
+ 	o.RawMessage = content
+ 	labelInvalidOptions(o)
+ 	return checkOptions(o)
+ }
+diff --git a/option/vetroff_legacy_warp.go b/option/vetroff_legacy_warp.go
+new file mode 100644
+--- /dev/null
++++ b/option/vetroff_legacy_warp.go
+@@ -0,0 +1,118 @@
++package option
++
++import (
++	"bytes"
++	"context"
++	"fmt"
++	"strconv"
++
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing/common/json"
++)
++
++// Migrate only explicit legacy registration requests, not ordinary MASQUE
++// outbounds with an enrolled device (or invalid device-less configurations).
++func migrateLegacyWARPMASQUE(ctx context.Context, options *Options, content []byte) error {
++	candidate := false
++	for _, outbound := range options.Outbounds {
++		if old, ok := outbound.Options.(*MASQUEOutboundOptions); outbound.Type == C.TypeMASQUE && ok && old.Device == nil {
++			candidate = true
++			break
++		}
++	}
++	if !candidate {
++		return nil
++	}
++	var raw struct {
++		Outbounds []struct {
++			Profile json.RawMessage `json:"profile"`
++		} `json:"outbounds"`
++	}
++	if err := json.UnmarshalContext(ctx, content, &raw); err != nil {
++		return fmt.Errorf("inspect legacy WARP profiles: %w", err)
++	}
++	if len(raw.Outbounds) != len(options.Outbounds) {
++		return fmt.Errorf("legacy WARP profile list does not match decoded outbounds")
++	}
++	migrate := make([]bool, len(options.Outbounds))
++	changed := false
++	for i, outbound := range options.Outbounds {
++		old, ok := outbound.Options.(*MASQUEOutboundOptions)
++		profile := bytes.TrimSpace(raw.Outbounds[i].Profile)
++		if outbound.Type != C.TypeMASQUE || !ok || old.Device != nil ||
++			len(profile) == 0 || bytes.Equal(profile, []byte("null")) {
++			continue
++		}
++		migrate[i], changed = true, true
++	}
++	if !changed {
++		return nil
++	}
++	if err := checkOutbounds(options.Outbounds, options.Endpoints); err != nil {
++		return err
++	}
++	remaining := make([]Outbound, 0, len(options.Outbounds))
++	for i, outbound := range options.Outbounds {
++		// Moving an entry must not renumber other untagged outbounds.
++		if outbound.Tag == "" {
++			outbound.Tag = strconv.Itoa(i)
++		}
++		if !migrate[i] {
++			remaining = append(remaining, outbound)
++			continue
++		}
++		old := outbound.Options.(*MASQUEOutboundOptions)
++		version := old.VHTTP
++		if version == "" && old.UseHTTP2 {
++			version = "h2"
++		}
++		if version == "" {
++			version = "auto"
++		}
++		endpoint := &WARPEndpointOptions{
++			Mode: "masque",
++			DialerOptions: old.DialerOptions,
++			UniqueIdentifier: old.UniqueIdentifier,
++			UDPTimeout: old.UDPTimeout,
++			MTU: old.MTU,
++			Scanner: old.Scanner,
++			Profile: WARPProfile{
++				ID: old.Profile.ID,
++				PrivateKey: old.Profile.PrivateKey,
++				AuthToken: old.Profile.AuthToken,
++				Recreate: old.Profile.Recreate,
++				Detour: old.Profile.Detour,
++			},
++			MASQUE: &WARPMASQUEOptions{
++				Enabled: true,
++				VHTTP: version,
++				TLS: old.MASQUEOutboundTLSOptions,
++				UseIPv6: old.UseIPv6,
++				UDPKeepalivePeriod: old.UDPKeepalivePeriod,
++				UDPInitialPacketSize: old.UDPInitialPacketSize,
++				ReconnectDelay: old.ReconnectDelay,
++				ServerName: old.ServerName,
++			},
++		}
++		options.Endpoints = append(options.Endpoints, Endpoint{
++			Type: C.TypeWARP, Tag: outbound.Tag, Lazy: outbound.Lazy, Options: endpoint,
++		})
++		// Preserve the implicit default; never silently fall back to direct.
++		if i == 0 {
++			if options.Route == nil {
++				options.Route = &RouteOptions{}
++			}
++			if options.Route.Final == "" {
++				options.Route.Final = outbound.Tag
++			}
++		}
++	}
++	options.Outbounds = remaining
++	if options.Experimental != nil && options.Experimental.CacheFile != nil {
++		cache := options.Experimental.CacheFile
++		if cache.StoreWARPConfig == nil && cache.StoreMASQUEConfig != nil && !*cache.StoreMASQUEConfig {
++			cache.StoreWARPConfig = cache.StoreMASQUEConfig
++		}
++	}
++	return nil
++}
+diff --git a/option/vetroff_legacy_warp_test.go b/option/vetroff_legacy_warp_test.go
+new file mode 100644
+--- /dev/null
++++ b/option/vetroff_legacy_warp_test.go
+@@ -0,0 +1,98 @@
++//go:build with_wireguard && with_masque
++
++package option_test
++
++import (
++	"context"
++	"testing"
++	"time"
++
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/include"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/json"
++	"github.com/stretchr/testify/require"
++)
++
++func TestVetrOFFLegacyWARPProfileMigration(t *testing.T) {
++	ctx := include.Context(context.Background())
++	input := []byte(`{"outbounds":[
++		{"type":"masque","tag":"warp-old","lazy":true,
++		"profile":{"id":"device-id","auth_token":"token","private_key":"key","recreate":false,"detour":"registration"},
++		"unique_identifier":"stable-cache-id","detour":"hop","use_http2":true,
++		"use_ipv6":true,"mtu":1280,"udp_timeout":"1m","udp_keepalive_period":"20s",
++		"udp_initial_packet_size":1200,"reconnect_delay":"2s",
++		"tls":{"record_fragment":true},"scanner":{"enabled":false}},
++		{"type":"direct","tag":"hop"},{"type":"direct","tag":"registration"},
++		{"type":"selector","tag":"group","outbounds":["warp-old","hop"]}],
++		"route":{"rules":[{"outbound":"warp-old"}]},
++		"experimental":{"cache_file":{"enabled":true,"store_masque_config":false}}}`)
++	opts, err := json.UnmarshalExtendedContext[option.Options](ctx, input)
++	require.NoError(t, err)
++	require.Len(t, opts.Endpoints, 1)
++	require.Len(t, opts.Outbounds, 3)
++	e := opts.Endpoints[0]
++	require.Equal(t, C.TypeWARP, e.Type)
++	require.Equal(t, "warp-old", e.Tag)
++	require.True(t, e.Lazy)
++	w, ok := e.Options.(*option.WARPEndpointOptions)
++	require.True(t, ok)
++	require.Equal(t, "masque", w.Mode)
++	require.Equal(t, "device-id", w.Profile.ID)
++	require.Equal(t, "token", w.Profile.AuthToken)
++	require.Equal(t, "key", w.Profile.PrivateKey)
++	require.False(t, w.Profile.Recreate)
++	require.Equal(t, "registration", w.Profile.Detour)
++	require.Equal(t, "hop", w.Detour)
++	require.Equal(t, "stable-cache-id", w.UniqueIdentifier)
++	require.Equal(t, uint32(1280), w.MTU)
++	require.Equal(t, time.Minute, time.Duration(w.UDPTimeout))
++	require.Equal(t, "h2", w.MASQUE.VHTTP)
++	require.True(t, w.MASQUE.UseIPv6)
++	require.True(t, w.MASQUE.TLS.RecordFragment)
++	require.Equal(t, 20*time.Second, time.Duration(w.MASQUE.UDPKeepalivePeriod))
++	require.Equal(t, uint16(1200), w.MASQUE.UDPInitialPacketSize)
++	require.Equal(t, 2*time.Second, time.Duration(w.MASQUE.ReconnectDelay))
++	require.NotNil(t, w.Scanner)
++	require.Equal(t, "warp-old", opts.Route.Final)
++	require.NotNil(t, opts.Experimental.CacheFile.StoreWARPConfig)
++	require.False(t, *opts.Experimental.CacheFile.StoreWARPConfig)
++	encoded, err := json.MarshalContext(ctx, opts)
++	require.NoError(t, err)
++	again, err := json.UnmarshalExtendedContext[option.Options](ctx, encoded)
++	require.NoError(t, err)
++	require.Len(t, again.Endpoints, 1)
++	require.Len(t, again.Outbounds, 3)
++	require.Equal(t, "warp-old", again.Route.Final)
++	require.Equal(t, C.TypeWARP, again.Endpoints[0].Type)
++}
++
++func TestVetrOFFLegacyWARPImplicitTags(t *testing.T) {
++	ctx := include.Context(context.Background())
++	opts, err := json.UnmarshalExtendedContext[option.Options](ctx, []byte(`{
++		"outbounds":[{"type":"masque","profile":{},"use_http2":true,"vhttp":"h3"},{"type":"direct"}]}`))
++	require.NoError(t, err)
++	require.Len(t, opts.Endpoints, 1)
++	require.Len(t, opts.Outbounds, 1)
++	require.Equal(t, "0", opts.Endpoints[0].Tag)
++	require.Equal(t, "1", opts.Outbounds[0].Tag)
++	require.Equal(t, "0", opts.Route.Final)
++	require.Equal(t, "h3", opts.Endpoints[0].Options.(*option.WARPEndpointOptions).MASQUE.VHTTP)
++	opts, err = json.UnmarshalExtendedContext[option.Options](ctx, []byte(`{
++		"outbounds":[{"type":"direct","tag":"direct"},{"type":"masque","tag":"warp","profile":{"recreate":false}}],
++		"route":{"final":"direct"}}`))
++	require.NoError(t, err)
++	require.Equal(t, "direct", opts.Route.Final)
++	require.Equal(t, "auto", opts.Endpoints[0].Options.(*option.WARPEndpointOptions).MASQUE.VHTTP)
++}
++
++func TestVetrOFFLegacyWARPLeavesNativeMASQUE(t *testing.T) {
++	ctx := include.Context(context.Background())
++	opts, err := json.UnmarshalExtendedContext[option.Options](ctx, []byte(`{
++		"outbounds":[{"type":"masque","tag":"enrolled","device":{"private_key":"test"}},{"type":"masque","tag":"missing"}]}`))
++	require.NoError(t, err)
++	require.Empty(t, opts.Endpoints)
++	require.Len(t, opts.Outbounds, 2)
++	require.Equal(t, C.TypeMASQUE, opts.Outbounds[0].Type)
++	require.Equal(t, C.TypeMASQUE, opts.Outbounds[1].Type)
++}
