@@ -43,6 +43,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: singbox-rebase-evidence
+          include-hidden-files: true
           path: |
             .build/sing-rebase-report/
             patches/hiddify-sing-box/series
@@ -78,6 +79,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: singbox-build-evidence
+          include-hidden-files: true
           path: |
             .build/*.patch.log
             .build/patch-report.md

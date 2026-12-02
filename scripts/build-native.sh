@@ -32,7 +32,7 @@ case "$target" in
     test -s bin/lib/hiddify-core.so
     ;;
   windows-amd64)
-    make NAIVE=1 CODE_VERSION="$code_version" windows-amd64
+    make NAIVE=1 VERSION="$version" CODE_VERSION="$code_version" windows-amd64
     test -s bin/hiddify-core.dll
     test -s bin/libcronet.dll
     ;;
