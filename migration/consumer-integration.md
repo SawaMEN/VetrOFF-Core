@@ -112,7 +112,7 @@ controlled certificate-mismatch case in CI verifies that specific cause.
 
 #### Android ARM64 lifecycle capture
 
-Download and extract the [experimental debug APK artifact](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46354499372/artifacts/15348293043)
+Download and extract the [experimental debug APK with connectivity export](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46823793525/artifacts/15578216257)
 or a newer artifact from the Adaptive Connect workflow. Install it on a
 dedicated Android ARM64 test device. Enable USB debugging, connect it over
 USB and find its serial with `adb devices`. Run with Python 3.11 or later
@@ -134,16 +134,18 @@ report an incomplete check.
 
 #### macOS ARM64 lifecycle capture
 
-Use the signed and provisioned app and PacketTunnel described above. Keep
-other tunnels unchanged during the check and record the app and core
-revisions from the build. With Python 3.11 or later available, run:
+Use a candidate archive with app and Core revisions embedded in the app
+and PacketTunnel. Sign and provision both bundles as described above.
+Keep other tunnels unchanged during the check. With Python 3.11 or later:
 
 ```bash
-python3 scripts/check_macos_vpn_lifecycle.py --output macos-vpn-lifecycle.json
+python3 scripts/check_macos_vpn_lifecycle.py --app /Applications/VetrOFF.app \
+  --output macos-vpn-lifecycle.json
 ```
 
 The checker observes one new `utun` interface with routes when you connect
 VetrOFF and confirms that the interface and its IPv4/IPv6 routes disappear
-when you disconnect. Existing interfaces are excluded from attribution.
+when you disconnect. The report includes the matching revisions read from
+the signed app and PacketTunnel. Existing interfaces are excluded from attribution.
 Keep the network switch and post-switch endpoint check in the separate
 diagnostic export procedure above.

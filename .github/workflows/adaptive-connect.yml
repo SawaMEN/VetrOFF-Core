@@ -357,8 +357,15 @@ jobs:
           grep -E ' [Tt] _MobileAttachAdaptiveConnect$' "$RUNNER_TEMP/adaptive-symbols"
           out="$GITHUB_WORKSPACE/dist/adaptive-macos-app"
           mkdir -p "$out"
+          app_revision=$(git rev-parse HEAD)
+          for plist in "$app/Contents/Info.plist" "$app/Contents/PlugIns/PacketTunnel.appex/Contents/Info.plist"; do
+            /usr/libexec/PlistBuddy -c "Add :VetrOFFAppRevision string $app_revision" "$plist"
+            /usr/libexec/PlistBuddy -c "Add :VetrOFFCoreRevision string $GITHUB_SHA" "$plist"
+            /usr/libexec/PlistBuddy -c 'Print :VetrOFFAppRevision' "$plist" | grep -Fx "$app_revision"
+            /usr/libexec/PlistBuddy -c 'Print :VetrOFFCoreRevision' "$plist" | grep -Fx "$GITHUB_SHA"
+          done
           ditto -c -k --keepParent "$app" "$out/VetrOFF-Adaptive-macOS-arm64-unsigned.zip"
-          git rev-parse HEAD > "$out/app-revision"
+          printf '%s\n' "$app_revision" > "$out/app-revision"
           cp "$sdk/overlay-revision" "$sdk/prepared-sources.lock" "$out/"
           cd "$out"
           shasum -a 256 VetrOFF-Adaptive-macOS-arm64-unsigned.zip app-revision overlay-revision prepared-sources.lock > SHA256SUMS

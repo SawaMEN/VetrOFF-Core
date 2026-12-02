@@ -1,6 +1,9 @@
+from pathlib import Path
+import plistlib
+from tempfile import TemporaryDirectory
 import unittest
 
-from check_macos_vpn_lifecycle import added_vpn_interface, tunnel_interfaces, tunnel_routes
+from check_macos_vpn_lifecycle import BUNDLE_ID, added_vpn_interface, build_revisions, tunnel_interfaces, tunnel_routes
 
 
 IPV4 = """Routing tables
@@ -21,6 +24,24 @@ fe80::%utun1/64                         link#11                         UCI     
 
 
 class MacOSVpnLifecycleTest(unittest.TestCase):
+    def test_build_revisions_must_match_between_app_and_extension(self):
+        with TemporaryDirectory() as work:
+            app = Path(work) / "VetrOFF.app"
+            extension = app / "Contents/PlugIns/PacketTunnel.appex"
+            pair = ("a" * 40, "b" * 40)
+            for bundle, identifier in ((app, BUNDLE_ID), (extension, BUNDLE_ID + ".PacketTunnel")):
+                plist = bundle / "Contents/Info.plist"
+                plist.parent.mkdir(parents=True, exist_ok=True)
+                plist.write_bytes(plistlib.dumps({
+                    "CFBundleIdentifier": identifier, "VetrOFFAppRevision": pair[0], "VetrOFFCoreRevision": pair[1],
+                }))
+            self.assertEqual(build_revisions(app), pair)
+            info = plistlib.loads(plist.read_bytes())
+            info["VetrOFFCoreRevision"] = "c" * 40
+            plist.write_bytes(plistlib.dumps(info))
+            with self.assertRaises(ValueError):
+                build_revisions(app)
+
     def test_exact_interface_and_route_column(self):
         self.assertEqual(tunnel_interfaces("lo0 en0 utun1 utun5 bridge0"), {"utun1", "utun5"})
         self.assertEqual(tunnel_routes(IPV4), {"utun5"})
