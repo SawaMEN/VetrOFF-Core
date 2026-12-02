@@ -93,6 +93,8 @@ jobs:
           go-version-file: .build/hiddify-core/go.mod
           cache-dependency-path: .build/hiddify-core/go.sum
       - run: bash scripts/test.sh --reuse-sources
+      - name: Verify native panel source contracts
+        run: bash scripts/test-panel-contract.sh --reuse-sources
 
   build:
     name: ${{ matrix.goos }}/${{ matrix.goarch }}
@@ -146,6 +148,363 @@ jobs:
         run: |
           test -c /dev/net/tun || sudo modprobe tun
           sudo unshare --net -- python3 scripts/smoke-tun-cli.py dist/vetroff-core-linux-amd64
+      - name: Check out pinned 3x-ui migration tests
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        uses: actions/checkout@v4
+        with:
+          repository: SawaMEN/3x-ui
+          ref: f8a1f8a4ac2b7541e5cc20ad09c8da3753a9d335
+          path: .build/panel-contract
+          persist-credentials: false
+      - name: Set up panel Go toolchain
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: .build/panel-contract/go.mod
+          cache-dependency-path: .build/panel-contract/go.sum
+      - name: Check packaged candidate against 3x-ui runtime and config contracts
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          package=$(mktemp -d)
+          trap 'rm -rf -- "$package"' EXIT
+          tar -xzf dist/vetroff-core-linux-amd64.tar.gz -C "$package"
+          (cd "$package" && sha256sum -c SHA256SUMS)
+          export VETROFF_TEST_VERSION=$(< VERSION)
+          export VETROFF_TEST_BINARY="$package/vetroff-core-linux-amd64"
+          export SINGBOX_TEST_BINARY="$VETROFF_TEST_BINARY"
+          export HIDDIFY_CONFIG_CHECK_BINARY="$VETROFF_TEST_BINARY"
+          export LD_LIBRARY_PATH="$package${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          cd .build/panel-contract
+          go test ./internal/hiddify -run '^(TestVetrOFFCandidatePanelContract|TestVetrOFFCandidateRawRuntimeAndStatistics|TestPinnedProtocolTransportMatrix)
+          path: |
+            dist/vetroff-core-${{ matrix.goos }}-${{ matrix.goarch }}*
+            !dist/*.bundle/**
+          if-no-files-found: error
+          retention-days: 7
+
+  native:
+    name: Native package / ${{ matrix.target }}
+    needs: [sources, preflight]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: android-arm64, runner: ubuntu-24.04 }
+          - { target: ios, runner: macos-15 }
+          - { target: macos, runner: macos-15 }
+          - { target: linux-amd64, runner: ubuntu-24.04 }
+          - { target: linux-arm64, runner: ubuntu-24.04 }
+          - { target: windows-amd64, runner: ubuntu-24.04 }
+          - { target: openwrt, runner: ubuntu-24.04 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/prepare.sh
+        env:
+          VETROFF_SOURCE_MODE: ${{ needs.sources.outputs.mode }}
+          VETROFF_UPSTREAM_CORE_SHA: ${{ needs.sources.outputs.core }}
+          VETROFF_UPSTREAM_SING_SHA: ${{ needs.sources.outputs.sing }}
+          VETROFF_UPSTREAM_RAY_SHA: ${{ needs.sources.outputs.ray }}
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: .build/hiddify-core/go.mod
+          cache-dependency-path: .build/hiddify-core/go.sum
+      - uses: actions/setup-java@v4
+        if: matrix.target == 'android-arm64'
+        with:
+          distribution: zulu
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        if: matrix.target == 'android-arm64'
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - name: Install Android NDK
+        if: matrix.target == 'android-arm64'
+        run: |
+          sdkmanager "ndk;30.0.16248370" "platforms;android-24"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
+      - name: Install MinGW
+        if: matrix.target == 'windows-amd64'
+        run: sudo apt-get update && sudo apt-get install -y mingw-w64
+      - name: Install macOS checksum tools
+        if: runner.os == 'macOS'
+        run: brew install coreutils
+      - name: Install OpenWrt package tools
+        if: matrix.target == 'openwrt'
+        run: |
+          mkdir -p "$RUNNER_TEMP/apk-tools"
+          docker run --rm -v "$RUNNER_TEMP/apk-tools:/mnt" alpine:edge sh -ec '
+            apk add --no-cache apk-tools-static
+            cp /sbin/apk.static /mnt/apk
+          '
+          echo "$RUNNER_TEMP/apk-tools" >> "$GITHUB_PATH"
+      - name: Build native package
+        env:
+          TARGET: ${{ matrix.target }}
+        run: bash scripts/build-native.sh "$TARGET"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.target }}
+          path: dist/native-*
+          if-no-files-found: error
+          retention-days: 7
+
+  upstream-audit:
+    name: Latest independent upstream patch compatibility
+    if: (github.event_name == 'pull_request' || github.ref == 'refs/heads/upgrade/full-core-0.2') && needs.sources.outputs.mode == 'locked'
+    needs: sources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve and test all three upstream heads
+        run: |
+          export VETROFF_SOURCE_MODE=upstream
+          export VETROFF_UPSTREAM_CORE_SHA=$(bash scripts/check-upstream.sh)
+          export VETROFF_UPSTREAM_SING_SHA=$(git ls-remote --exit-code https://github.com/hiddify/hiddify-sing-box.git refs/heads/v5 | cut -f1)
+          export VETROFF_UPSTREAM_RAY_SHA=$(git ls-remote --exit-code https://github.com/hiddify/ray2sing.git refs/heads/main | cut -f1)
+          bash scripts/prepare.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: independent-upstream-audit
+          include-hidden-files: true
+          path: |
+            .build/*.patch.log
+            .build/patch-report.md
+            .build/prepared-sources.lock
+            .build/nested-sources.lock
+          if-no-files-found: warn
+          retention-days: 7
+
+  release:
+    name: Publish stable release
+    if: needs.sources.outputs.mode == 'locked' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [sources, test, build, native]
+    runs-on: ubuntu-24.04
+    concurrency: vetroff-stable-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vetroff-core-*
+          path: release
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: release
+          merge-multiple: true
+      - name: Publish version with binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(< VERSION)
+          tag="v$version"
+          if [[ "$version" == *-rc* ]]; then
+            echo "Release candidate: retain build artifacts, do not publish a stable release"
+            exit 0
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "Tag $GITHUB_REF_NAME must match VERSION ($tag)" >&2
+            exit 1
+          fi
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "Release $tag already exists"
+            exit 0
+          fi
+          mkdir publish
+          assets=(
+            vetroff-core-darwin-amd64 vetroff-core-darwin-arm64
+            vetroff-core-linux-amd64.tar.gz vetroff-core-linux-arm64.tar.gz vetroff-core-windows-amd64.exe.tar.gz
+            native-android-arm64.tar.gz native-ios.tar.gz native-macos.tar.gz
+            native-linux-amd64.tar.gz native-linux-arm64.tar.gz native-windows-amd64.tar.gz native-openwrt.tar.gz
+          )
+          for name in "${assets[@]}"; do
+            (cd release && sha256sum -c "$name.sha256")
+            test -s "release/$name"
+            cp "release/$name" "publish/$name"
+          done
+          for name in vetroff-core-darwin-amd64 vetroff-core-darwin-arm64 vetroff-core-linux-amd64 vetroff-core-linux-arm64 vetroff-core-windows-amd64.exe; do
+            manifest="$name.sources.txt"
+            test -s "release/$manifest"
+            cp "release/$manifest" "publish/$manifest"
+            assets+=("$manifest")
+          done
+          (cd publish && sha256sum "${assets[@]}" > SHA256SUMS && sha256sum -c SHA256SUMS)
+          gh release create "$tag" publish/* --target "$GITHUB_SHA" \
+            --title "VetrOFF-Core $version" --generate-notes
+ -count=1 -v -timeout=5m
+          go test ./internal/singbox -run '^(TestNativeOutboundBinaryMatrix|TestMASQUEBinaryConfig|TestVetrOFFWARPEndpointBinaryConfig)
+          path: |
+            dist/vetroff-core-${{ matrix.goos }}-${{ matrix.goarch }}*
+            !dist/*.bundle/**
+          if-no-files-found: error
+          retention-days: 7
+
+  native:
+    name: Native package / ${{ matrix.target }}
+    needs: [sources, preflight]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: android-arm64, runner: ubuntu-24.04 }
+          - { target: ios, runner: macos-15 }
+          - { target: macos, runner: macos-15 }
+          - { target: linux-amd64, runner: ubuntu-24.04 }
+          - { target: linux-arm64, runner: ubuntu-24.04 }
+          - { target: windows-amd64, runner: ubuntu-24.04 }
+          - { target: openwrt, runner: ubuntu-24.04 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/prepare.sh
+        env:
+          VETROFF_SOURCE_MODE: ${{ needs.sources.outputs.mode }}
+          VETROFF_UPSTREAM_CORE_SHA: ${{ needs.sources.outputs.core }}
+          VETROFF_UPSTREAM_SING_SHA: ${{ needs.sources.outputs.sing }}
+          VETROFF_UPSTREAM_RAY_SHA: ${{ needs.sources.outputs.ray }}
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: .build/hiddify-core/go.mod
+          cache-dependency-path: .build/hiddify-core/go.sum
+      - uses: actions/setup-java@v4
+        if: matrix.target == 'android-arm64'
+        with:
+          distribution: zulu
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        if: matrix.target == 'android-arm64'
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - name: Install Android NDK
+        if: matrix.target == 'android-arm64'
+        run: |
+          sdkmanager "ndk;30.0.16248370" "platforms;android-24"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
+      - name: Install MinGW
+        if: matrix.target == 'windows-amd64'
+        run: sudo apt-get update && sudo apt-get install -y mingw-w64
+      - name: Install macOS checksum tools
+        if: runner.os == 'macOS'
+        run: brew install coreutils
+      - name: Install OpenWrt package tools
+        if: matrix.target == 'openwrt'
+        run: |
+          mkdir -p "$RUNNER_TEMP/apk-tools"
+          docker run --rm -v "$RUNNER_TEMP/apk-tools:/mnt" alpine:edge sh -ec '
+            apk add --no-cache apk-tools-static
+            cp /sbin/apk.static /mnt/apk
+          '
+          echo "$RUNNER_TEMP/apk-tools" >> "$GITHUB_PATH"
+      - name: Build native package
+        env:
+          TARGET: ${{ matrix.target }}
+        run: bash scripts/build-native.sh "$TARGET"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.target }}
+          path: dist/native-*
+          if-no-files-found: error
+          retention-days: 7
+
+  upstream-audit:
+    name: Latest independent upstream patch compatibility
+    if: (github.event_name == 'pull_request' || github.ref == 'refs/heads/upgrade/full-core-0.2') && needs.sources.outputs.mode == 'locked'
+    needs: sources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve and test all three upstream heads
+        run: |
+          export VETROFF_SOURCE_MODE=upstream
+          export VETROFF_UPSTREAM_CORE_SHA=$(bash scripts/check-upstream.sh)
+          export VETROFF_UPSTREAM_SING_SHA=$(git ls-remote --exit-code https://github.com/hiddify/hiddify-sing-box.git refs/heads/v5 | cut -f1)
+          export VETROFF_UPSTREAM_RAY_SHA=$(git ls-remote --exit-code https://github.com/hiddify/ray2sing.git refs/heads/main | cut -f1)
+          bash scripts/prepare.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: independent-upstream-audit
+          include-hidden-files: true
+          path: |
+            .build/*.patch.log
+            .build/patch-report.md
+            .build/prepared-sources.lock
+            .build/nested-sources.lock
+          if-no-files-found: warn
+          retention-days: 7
+
+  release:
+    name: Publish stable release
+    if: needs.sources.outputs.mode == 'locked' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [sources, test, build, native]
+    runs-on: ubuntu-24.04
+    concurrency: vetroff-stable-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vetroff-core-*
+          path: release
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: release
+          merge-multiple: true
+      - name: Publish version with binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(< VERSION)
+          tag="v$version"
+          if [[ "$version" == *-rc* ]]; then
+            echo "Release candidate: retain build artifacts, do not publish a stable release"
+            exit 0
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "Tag $GITHUB_REF_NAME must match VERSION ($tag)" >&2
+            exit 1
+          fi
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "Release $tag already exists"
+            exit 0
+          fi
+          mkdir publish
+          assets=(
+            vetroff-core-darwin-amd64 vetroff-core-darwin-arm64
+            vetroff-core-linux-amd64.tar.gz vetroff-core-linux-arm64.tar.gz vetroff-core-windows-amd64.exe.tar.gz
+            native-android-arm64.tar.gz native-ios.tar.gz native-macos.tar.gz
+            native-linux-amd64.tar.gz native-linux-arm64.tar.gz native-windows-amd64.tar.gz native-openwrt.tar.gz
+          )
+          for name in "${assets[@]}"; do
+            (cd release && sha256sum -c "$name.sha256")
+            test -s "release/$name"
+            cp "release/$name" "publish/$name"
+          done
+          for name in vetroff-core-darwin-amd64 vetroff-core-darwin-arm64 vetroff-core-linux-amd64 vetroff-core-linux-arm64 vetroff-core-windows-amd64.exe; do
+            manifest="$name.sources.txt"
+            test -s "release/$manifest"
+            cp "release/$manifest" "publish/$manifest"
+            assets+=("$manifest")
+          done
+          (cd publish && sha256sum "${assets[@]}" > SHA256SUMS && sha256sum -c SHA256SUMS)
+          gh release create "$tag" publish/* --target "$GITHUB_SHA" \
+            --title "VetrOFF-Core $version" --generate-notes
+ -count=1 -v -timeout=5m
       - uses: actions/upload-artifact@v4
         with:
           name: vetroff-core-${{ matrix.goos }}-${{ matrix.goarch }}

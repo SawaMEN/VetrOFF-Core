@@ -82,6 +82,11 @@ cli_tags() {
   if [[ "${VETROFF_NAIVE:-0}" == 1 && "${GOOS:-linux}" != darwin ]]; then
     tags="$tags,with_purego"
   fi
+  # The Linux CLI is also the managed server candidate for 3x-ui.
+  # Keep the existing native/client profiles unchanged and retain Cronet.
+  if [[ "${GOOS:-linux}" == linux && "${VETROFF_NAIVE:-0}" == 1 ]]; then
+    tags="$tags,with_xui_panel,http2legacy"
+  fi
   if [[ "${GOOS:-linux}" == windows ]]; then
     tags="${tags//tfogo_checklinkname0,/}"
     tags="${tags//,tfogo_checklinkname0/}"
