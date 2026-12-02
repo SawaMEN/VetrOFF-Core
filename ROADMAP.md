@@ -60,7 +60,7 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
 - [x] Add bounded opt-in in-memory availability history and probe ordering candidate.
 - [x] Bind random attachment/profile and network-epoch identities to actual URLTest worker history and probe ordering in overlay.
 - [ ] Verify history integration CI, stable platform identity recognition if available, and GUI display/clear controls.
-  The experimental Android and macOS clients provide session-local history display and clearing. The [device acceptance procedure](migration/consumer-integration.md#adaptive-connect-device-acceptance) records history isolation across tunnel restarts and checks the VPN lifecycle. Real-device results and platform identity review remain open.
+  The experimental Android and macOS clients provide session-local history display and clearing. The integrated worker test verifies isolation at a network reset. The adapter reviewed for these clients uses a fresh process-local key per reset because the delayed platform network signal cannot safely identify the same network at attachment time. GUI display, clearing and restart isolation still need device results.
 - [x] Compose Adaptive Connect, MUX, pool and history into one lifecycle controller candidate.
 - [x] Add a disposable prepared-tree bridge for the actual plain TCP-only Selector, guarded manual selection and integration CI.
 - [x] Add explicit context-bound fresh URLTest leaf worker bridge in the prepared-tree overlay.
@@ -69,7 +69,7 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
 - [ ] Verify CLI compilation and real tunnel switching; bind Hiddify GUI lifecycle, platform notifications and actual transport cleanup.
   Linux CLI build, local encrypted failover and process cleanup passed in [CI](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46302452055). The [Android ARM64 ADB checker](migration/consumer-integration.md#android-arm64-lifecycle-capture) records physical network changes and VPN interface and route cleanup for the verified APK. The [macOS ARM64 checker](migration/consumer-integration.md#macos-arm64-lifecycle-capture) observes a newly routed tunnel interface and its cleanup. Device results remain open.
 - [ ] Validate candidate builds and real network behavior before promotion.
-  The candidate workflow combines the local matrix, CLI integration and both native app builds in one verification job. Promotion also needs acceptance on owned test infrastructure and physical devices.
+  The [candidate build verification passed](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46823793525/job/143270913756) for the local matrix, CLI and both native app builds. The [device evidence validator](migration/consumer-integration.md#combine-the-android-and-macos-results) checks both clients against the exact artifact revisions. Promotion needs field results.
 
 - [x] Add deterministic Go runtime report serialization and reverse panel policy contract tests.
 - [x] Confirm cross-repository CI against the pinned core commit (3x-ui run 45489515079; repeated after synchronization in run 45490030662).

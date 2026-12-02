@@ -149,3 +149,43 @@ when you disconnect. The report includes the matching revisions read from
 the signed app and PacketTunnel. Existing interfaces are excluded from attribution.
 Keep the network switch and post-switch endpoint check in the separate
 diagnostic export procedure above.
+
+#### Combine the Android and macOS results
+
+Use the full commit IDs from `app-revision` and `overlay-revision` in
+the two artifacts from the same successful run. Save the output of each
+connectivity export verifier as `android-connectivity.json` or
+`macos-connectivity.json`. For each physical device, record the manual
+checks in a separate JSON file, keeping each value false until observed:
+
+```json
+{
+  "version": 1,
+  "platform": "android-arm64",
+  "appRevision": "<full app commit>",
+  "coreRevision": "<full overlay commit>",
+  "checks": {
+    "historyOptIn": false,
+    "historyCleared": false,
+    "historyIsolatedAfterRestart": false,
+    "ownedTunnelFailover": false,
+    "networkChange": false
+  }
+}
+```
+
+Use `macos-arm64` for the macOS manual record. Validate the six files
+against the expected artifact revisions and produce one summary:
+
+```bash
+python3 scripts/verify-adaptive-device-evidence.py \
+  --core-revision CORE_SHA \
+  --android-app-revision ANDROID_SHA --macos-app-revision MACOS_SHA \
+  --android-lifecycle android-vpn-lifecycle.json --macos-lifecycle macos-vpn-lifecycle.json \
+  --android-connectivity android-connectivity.json --macos-connectivity macos-connectivity.json \
+  --android-manual android-manual.json --macos-manual macos-manual.json
+```
+
+The summary checks matching revisions and passing results from both
+platforms. Record Linux physical socket binding and any other field
+diagnostic results separately before deciding on promotion.
