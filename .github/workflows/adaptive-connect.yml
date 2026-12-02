@@ -19,6 +19,8 @@ on:
       - 'scripts/test_android_vpn_lifecycle.py'
       - 'scripts/check_macos_vpn_lifecycle.py'
       - 'scripts/test_macos_vpn_lifecycle.py'
+      - 'scripts/verify-adaptive-device-evidence.py'
+      - 'scripts/test_adaptive_device_evidence.py'
       - 'migration/anti-dpi-overlay/**'
       - '.github/workflows/adaptive-connect.yml'
   workflow_dispatch:
@@ -36,6 +38,7 @@ jobs:
           cache: false
       - run: bash scripts/test-adaptive-connect.sh
       - run: python3 -m unittest discover -s scripts -p 'test_*_vpn_lifecycle.py'
+      - run: python3 -m unittest discover -s scripts -p test_adaptive_device_evidence.py
 
   integration:
     runs-on: ubuntu-24.04

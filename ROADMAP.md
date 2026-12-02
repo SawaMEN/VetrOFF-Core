@@ -43,12 +43,12 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
 - [x] Add explicit Linux hardware-interface physical diagnostic binding candidate with no fallback.
 - [x] Add explicit one-shot diagnostic CLI and local v1 JSON report export candidate.
 - [x] Add explicitly selected diagnostic-only uTLS browser presets to the existing Siberian-style report contract.
-- [ ] Verify physical socket binding on real hardware, additional platforms, GUI report export, real tunnel DNS/socket behavior and live uTLS profile handshakes.
-  [The local VLESS tests passed dual-stack DNS-over-TLS and HTTPS, rejected mismatched certificates at both stages, and verified the three uTLS profiles](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46824608614). [Both clients built with JSON export](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46823793525/job/143270913756). Device checks, including physical binding, remain open.
+- [x] Verify tunnel DNS, sockets and uTLS profiles in CI and build GUI report export on Android and macOS.
+  The [candidate run](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46826240929) passed the dual-stack DNS-over-TLS and HTTPS cases, both certificate rejection cases and all three uTLS profiles. Both clients built with JSON export.
 - [x] Add explicit single-address TCP/TLS/HTTPS diagnosis without DNS resolution, with separate report kind.
 - [x] Add single-address report import in 3x-ui Anti-DPI.
-- [ ] Review additional DPI-CH-specific tests and validate real network behavior.
-  The [coverage review](migration/adaptive-connect/README.md#dpi-ch-coverage-review) records the additional upstream checks and the limits of local validation. The dual-stack fixture now exercises pinned IPv4 and IPv6 destinations through a local VLESS server.
+- [x] Review additional DPI-CH-specific tests and verify the covered diagnostics in isolated networks.
+  The [coverage review](migration/adaptive-connect/README.md#dpi-ch-coverage-review) records the additional upstream checks and the limits of local validation. The dual-stack fixture exercises pinned IPv4 and IPv6 destinations through a local VLESS server.
 - [x] Add opt-in Adaptive MUX policy for validated preconfigured TCP profiles.
 - [x] Add opt-in CLI typed profile comparison and live MUX state validation to the selector owner for plain VLESS/Trojan TCP pairs.
 - [x] Confirm integrated MUX tests and compatible server behavior for reviewed transports.
@@ -59,21 +59,29 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
   [The VLESS fixture passed the explicit route, 32-connection limit, recovery and transport socket cleanup checks](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46360303096/job/141656479504). The integrated suite also verifies lease cleanup and network reset.
 - [x] Add bounded opt-in in-memory availability history and probe ordering candidate.
 - [x] Bind random attachment/profile and network-epoch identities to actual URLTest worker history and probe ordering in overlay.
-- [ ] Verify history integration CI, stable platform identity recognition if available, and GUI display/clear controls.
-  The experimental Android and macOS clients provide session-local history display and clearing. The integrated worker test verifies isolation at a network reset. The adapter reviewed for these clients uses a fresh process-local key per reset because the delayed platform network signal cannot safely identify the same network at attachment time. GUI display, clearing and restart isolation still need device results.
+- [x] Verify history integration in CI, review platform identity, and build GUI display/clear controls.
+  The integrated worker test verifies isolation at a network reset. The adapter uses a fresh process-local key per reset because the delayed platform network signal cannot reliably identify the same network at attachment time. Both experimental clients build with history display and clearing.
 - [x] Compose Adaptive Connect, MUX, pool and history into one lifecycle controller candidate.
 - [x] Add a disposable prepared-tree bridge for the actual plain TCP-only Selector, guarded manual selection and integration CI.
 - [x] Add explicit context-bound fresh URLTest leaf worker bridge in the prepared-tree overlay.
 - [x] Add explicit post-start Selector owner, real URLTest batch call, InterfaceUpdated reset, manual pause/resume and close hooks in overlay.
 - [x] Add explicit local srun policy file and selector/probe flags; invoke the existing worker at bounded CLI cadence in the overlay.
-- [ ] Verify CLI compilation and real tunnel switching; bind Hiddify GUI lifecycle, platform notifications and actual transport cleanup.
-  Linux CLI build, local encrypted failover and process cleanup passed in [CI](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46302452055). The [Android ARM64 ADB checker](migration/consumer-integration.md#android-arm64-lifecycle-capture) records physical network changes and VPN interface and route cleanup for the verified APK. The [macOS ARM64 checker](migration/consumer-integration.md#macos-arm64-lifecycle-capture) observes a newly routed tunnel interface and its cleanup. Device results remain open.
-- [ ] Validate candidate builds and real network behavior before promotion.
-  The [candidate build verification passed](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46823793525/job/143270913756) for the local matrix, CLI and both native app builds. The [device evidence validator](migration/consumer-integration.md#combine-the-android-and-macos-results) checks both clients against the exact artifact revisions. Promotion needs field results.
+- [x] Verify CLI compilation, tunnel switching and transport cleanup in CI, and build the native lifecycle integration.
+  Linux CLI build, local encrypted failover and process cleanup passed in [CI](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46302452055). The [Android ARM64](migration/consumer-integration.md#android-arm64-lifecycle-capture) and [macOS ARM64](migration/consumer-integration.md#macos-arm64-lifecycle-capture) checkers are ready for resumed device acceptance.
+- [x] Validate the candidate builds and isolated network matrix.
+  The [candidate build verification passed](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46826240929/job/143284536518) for the local matrix, CLI and both native app builds. The [device evidence validator](migration/consumer-integration.md#combine-the-android-and-macos-results) is ready for field results.
 
 - [x] Add deterministic Go runtime report serialization and reverse panel policy contract tests.
 - [x] Confirm cross-repository CI against the pinned core commit (3x-ui run 45489515079; repeated after synchronization in run 45490030662).
 - [x] Configure separately versioned Linux amd64 experimental CLI artifact build, smoke checks and checksums.
 - [x] Add actual executable local proxy, opt-in rejection and graceful shutdown smoke gate plus practical test guide.
 - [x] Confirm the experimental candidate build and executable smoke checks on [main](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46298119165).
-- [ ] Perform practical testing of the experimental candidate with real devices and owned servers.
+
+## Deferred field acceptance
+
+The physical and field tests are paused. Before stable promotion, resume
+the [device acceptance procedure](migration/consumer-integration.md#adaptive-connect-device-acceptance).
+
+- Verify Linux socket binding on physical hardware and assess physical-path coverage on additional platforms.
+- Verify diagnostics and JSON saving, history display, clear and restart, platform network changes and VPN route cleanup on physical Android and macOS devices.
+- Verify failover and diagnostic behavior on owned remote servers, including real-network DPI-CH comparisons.
