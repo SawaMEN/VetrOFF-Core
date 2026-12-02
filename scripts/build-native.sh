@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+source "$(dirname "$0")/_common.sh"
+verify_prepared_sources
+target=${1:?native target required}
+version=$(< "$ROOT/VERSION")
+mkdir -p "$DIST"
+cd "$WORK"
+export PATH="$(go env GOPATH)/bin:$PATH"
+code_version="-X github.com/hiddify/hiddify-core/v2/hcommon/constants.Version=$version"
+case "$target" in
+  android-arm64)
+    make NAIVE=1 CODE_VERSION="$code_version" android-arm64
+    test -s bin/hiddify-core.aar
+    unzip -tq bin/hiddify-core.aar
+    ;;
+  ios)
+    make NAIVE=1 CODE_VERSION="$code_version" ios
+    test -d bin/HiddifyCore.xcframework
+    ;;
+  macos)
+    make NAIVE=1 CODE_VERSION="$code_version" macos
+    test -s bin/hiddify-core.dylib
+    test -d bin/HiddifyTunnelCore.xcframework
+    ;;
+  linux-amd64|linux-arm64)
+    arch=${target#linux-}
+    make "cronet-$arch"
+    make NAIVE=1 CODE_VERSION="$code_version" "$target"
+    test -s bin/lib/hiddify-core.so
+    ;;
+  windows-amd64)
+    make NAIVE=1 CODE_VERSION="$code_version" windows-amd64
+    test -s bin/hiddify-core.dll
+    test -s bin/libcronet.dll
+    ;;
+  openwrt)
+    # The upstream OpenWrt target intentionally excludes Cronet on constrained routers.
+    for arch in amd64 arm64; do
+      wrt_arch=x86_64
+      [[ "$arch" != arm64 ]] || wrt_arch=aarch64_generic
+      tags=$(make -s print-WRT_TAGS NAIVE=0)
+      mkdir -p bin/wrt
+      binary="$WORK/bin/wrt/vetroff-core-$arch"
+      GOOS=linux GOARCH="$arch" CGO_ENABLED=0 go build -mod=readonly -trimpath \
+        -tags "$tags" -ldflags "-s -w -checklinkname=0 $code_version" -o "$binary" ./cmd/main
+      make openwrt-packages WRT_ARCH="$wrt_arch" WRT_BINARY="$binary" WRT_VERSION="$version"
+      find "bin/openwrt/$wrt_arch" -name '*.ipk' -type f | grep -q .
+    done
+    ;;
+  *) echo "Unsupported native target: $target" >&2; exit 1 ;;
+esac
+git diff --exit-code -- go.mod go.sum
+tar -C bin -czf "$DIST/native-$target.tar.gz" .

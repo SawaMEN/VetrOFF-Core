@@ -11,8 +11,10 @@ and ray2sing main independently in upstream mode. Apply the existing local patch
 and fail on conflicts; never silently drop a patch or publish an unlocked build.
 The current stable pins remain unchanged pending the upstream rebase verification.
 
+Candidate CI now includes actual local Naive HTTP/2 and HTTP/3 traffic tests,
+and builds Android, iOS, macOS, Linux/Windows libraries and OpenWrt IPK packages.
 Outstanding: compare old fork source inventories and APIs, rebase overlapping
-patches onto current v5, exercise Naive inbound/outbound over real traffic,
-restore Android/iOS/OpenWrt and native library release packaging, verify panel
+patches onto current v5, obtain passing results for the new jobs, restore APK
+and native package publication, verify panel
 integration and migration/rollback. Do not mark the candidate stable based on
 compilation alone.
