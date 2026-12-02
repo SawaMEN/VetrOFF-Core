@@ -11,8 +11,8 @@ import tempfile
 import threading
 import time
 
-def port():
-    with socket.socket() as sock:
+def port(sock_type=socket.SOCK_STREAM):
+    with socket.socket(socket.AF_INET, sock_type) as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
 
@@ -37,28 +37,36 @@ def run(binary, quic):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         cert, key = folder / "cert.pem", folder / "key.pem"
+        # Chromium resolves localhost internally, which can select ::1 while
+        # this test server is listening on 127.0.0.1.
+        server_name = "vetroff-naive.test"
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
-                        "-nodes", "-days", "1", "-subj", "/CN=localhost",
-                        "-addext", "subjectAltName=DNS:localhost",
+                        "-nodes", "-days", "1", "-subj", f"/CN={server_name}",
+                        "-addext", f"subjectAltName=DNS:{server_name}",
                         "-keyout", str(key), "-out", str(cert)],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         target = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=target.serve_forever, daemon=True).start()
-        proxy, naive = port(), port()
+        proxy = port()
+        naive = port(socket.SOCK_DGRAM if quic else socket.SOCK_STREAM)
+        while not quic and naive == proxy:
+            naive = port()
+        target_url = f"http://127.0.0.1:{target.server_port}/"
         inbound = {"type": "naive", "tag": "server", "listen": "127.0.0.1",
                    "listen_port": naive, "network": "udp" if quic else "tcp",
                    "users": [{"username": "smoke", "password": "local-test"}],
-                   "tls": {"enabled": True, "server_name": "localhost",
+                   "tls": {"enabled": True, "server_name": server_name,
                            "certificate_path": str(cert), "key_path": str(key)}}
         outbound = {"type": "naive", "tag": "client", "server": "127.0.0.1",
                     "server_port": naive, "username": "smoke", "password": "local-test",
-                    "quic": quic, "tls": {"enabled": True, "server_name": "localhost",
+                    "quic": quic, "tls": {"enabled": True, "server_name": server_name,
                                           "certificate_path": str(cert)}}
         config = {"inbounds": [{"type": "mixed", "tag": "local", "listen": "127.0.0.1",
                                 "listen_port": proxy}, inbound],
                   "outbounds": [{"type": "direct", "tag": "direct"}, outbound],
                   "route": {"rules": [{"inbound": ["local"], "action": "route",
-                                       "outbound": "client"}], "final": "direct"}}
+                                       "outbound": "client"}], "final": "direct"},
+                  "experimental": {"monitoring": {"urls": [target_url], "ip_info_url": target_url}}}
         profile = folder / "profile.json"
         profile.write_text(json.dumps(config), encoding="utf-8")
         env = os.environ.copy()
@@ -74,7 +82,7 @@ def run(binary, quic):
                     result = subprocess.run(["curl", "--silent", "--show-error", "--fail",
                                              "--noproxy", "", "--proxy", f"socks5h://127.0.0.1:{proxy}",
                                              "--max-time", "20",
-                                             f"http://127.0.0.1:{target.server_port}/"],
+                                             target_url],
                                             check=True, capture_output=True)
                     if result.stdout != b"vetroff-naive-ok":
                         raise RuntimeError("Unexpected response through Naive")
