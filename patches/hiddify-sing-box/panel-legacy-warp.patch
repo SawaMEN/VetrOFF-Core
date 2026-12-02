@@ -16,7 +16,7 @@ diff --git a/option/vetroff_legacy_warp.go b/option/vetroff_legacy_warp.go
 new file mode 100644
 --- /dev/null
 +++ b/option/vetroff_legacy_warp.go
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,126 @@
 +package option
 +
 +import (
@@ -46,6 +46,12 @@ new file mode 100644
 +		Outbounds []struct {
 +			Profile json.RawMessage `json:"profile"`
 +		} `json:"outbounds"`
++		Experimental struct {
++			CacheFile struct {
++				StoreWARPConfig   *bool `json:"store_warp_config"`
++				StoreMASQUEConfig *bool `json:"store_masque_config"`
++			} `json:"cache_file"`
++		} `json:"experimental"`
 +	}
 +	if err := json.UnmarshalContext(ctx, content, &raw); err != nil {
 +		return fmt.Errorf("inspect legacy WARP profiles: %w", err)
@@ -129,8 +135,10 @@ new file mode 100644
 +	options.Outbounds = remaining
 +	if options.Experimental != nil && options.Experimental.CacheFile != nil {
 +		cache := options.Experimental.CacheFile
-+		if cache.StoreWARPConfig == nil && cache.StoreMASQUEConfig != nil && !*cache.StoreMASQUEConfig {
-+			cache.StoreWARPConfig = cache.StoreMASQUEConfig
++		// The fork uses bool (opt-in), so inspect the raw JSON for field presence.
++		flags := raw.Experimental.CacheFile
++		if flags.StoreWARPConfig == nil && flags.StoreMASQUEConfig != nil {
++			cache.StoreWARPConfig = *flags.StoreMASQUEConfig
 +		}
 +	}
 +	return nil
@@ -139,7 +147,7 @@ diff --git a/option/vetroff_legacy_warp_test.go b/option/vetroff_legacy_warp_tes
 new file mode 100644
 --- /dev/null
 +++ b/option/vetroff_legacy_warp_test.go
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,117 @@
 +//go:build with_wireguard && with_masque
 +
 +package option_test
@@ -197,8 +205,8 @@ new file mode 100644
 +	require.Equal(t, 2*time.Second, time.Duration(w.MASQUE.ReconnectDelay))
 +	require.NotNil(t, w.Scanner)
 +	require.Equal(t, "warp-old", opts.Route.Final)
-+	require.NotNil(t, opts.Experimental.CacheFile.StoreWARPConfig)
-+	require.False(t, *opts.Experimental.CacheFile.StoreWARPConfig)
++	require.NotNil(t, opts.Experimental.CacheFile)
++	require.False(t, opts.Experimental.CacheFile.StoreWARPConfig)
 +	encoded, err := json.MarshalContext(ctx, opts)
 +	require.NoError(t, err)
 +	again, err := json.UnmarshalExtendedContext[option.Options](ctx, encoded)
@@ -207,6 +215,25 @@ new file mode 100644
 +	require.Len(t, again.Outbounds, 3)
 +	require.Equal(t, "warp-old", again.Route.Final)
 +	require.Equal(t, C.TypeWARP, again.Endpoints[0].Type)
++	require.False(t, again.Experimental.CacheFile.StoreWARPConfig)
++	for _, tc := range []struct {
++		name string
++		flags string
++		want bool
++	}{
++		{"omitted", ``, false},
++		{"legacy opt-in", `,"store_masque_config":true`, true},
++		{"explicit new opt-out", `,"store_masque_config":true,"store_warp_config":false`, false},
++		{"explicit new opt-in", `,"store_masque_config":false,"store_warp_config":true`, true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			input := []byte(`{"outbounds":[{"type":"masque","tag":"warp","profile":{}},{"type":"direct","tag":"direct"}],"experimental":{"cache_file":{"enabled":true` + tc.flags + `}}}`)
++			opts, err := json.UnmarshalExtendedContext[option.Options](ctx, input)
++			require.NoError(t, err)
++			require.Len(t, opts.Endpoints, 1)
++			require.Equal(t, tc.want, opts.Experimental.CacheFile.StoreWARPConfig)
++		})
++	}
 +}
 +
 +func TestVetrOFFLegacyWARPImplicitTags(t *testing.T) {
