@@ -28,6 +28,10 @@ dependency set. The latest changes in the three personal forks relative to
 their audited snapshots touch only CI in Core and sing-box. ray2sing has no
 new changes. This comparison checks changes since the audited snapshots.
 
+The Core dependency patch brings chi, CEL, and Go crypto to the minimum
+versions required by the 3x-ui panel. The module checksums and patched Core
+tree are pinned with the candidate.
+
 The build workflow tests Naive HTTP/2 and HTTP/3 from the extracted Linux
 release archive. The native artifacts contain the Android AAR, Apple
 frameworks, Linux and Windows libraries, and OpenWrt IPK and APK packages.
