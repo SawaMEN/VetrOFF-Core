@@ -7,7 +7,7 @@
 - [x] Gate upstream candidate builds behind a single patch-application preflight with conflict reports.
 - [x] Detect personal fork updates not yet included in the audited patch snapshots.
 - [ ] Rebase Core and sing-box patch stacks onto current original upstream revisions without losing features.
-  The Core source pin already matches upstream `main` at `b5a0e20`. The upstream sing-box `v5` revision `b11238d` names two dependency commits that their configured remotes reject with `not our ref`: sing `39d22feb` and soar `d7c81ce7`. The rebase needs fetchable exact pins before validation.
+  The Core source pin already matches upstream `main` at `b5a0e20`. The [sing-box rebase audit](migration/sing-box-upstream-audit.md) confirms two unavailable dependency pins and eleven conflicting files at the current upstream tip. The last revision before the unavailable dependency changes adds documentation only to the verified VetrOFF tree.
 - [x] Split the large Core and sing-box baseline patches into ordered subsystem groups and verify unchanged source trees.
 - [x] Add native Cronet, Android and Apple library packages for GUI clients ([candidate packages](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46299042721)).
 
