@@ -7,7 +7,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [main, upgrade/full-core-0.2]
+    branches: [main, upgrade/full-core-0.2, migration/3x-ui-0.1.2]
     tags: ['v*']
   pull_request:
   schedule:
@@ -177,7 +177,11 @@ jobs:
           export HIDDIFY_CONFIG_CHECK_BINARY="$VETROFF_TEST_BINARY"
           export LD_LIBRARY_PATH="$package${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           cd .build/panel-contract
-          go test ./internal/hiddify -run '^(TestVetrOFFCandidatePanelContract|TestVetrOFFCandidateRawRuntimeAndStatistics|TestPinnedProtocolTransportMatrix)
+          go test ./internal/hiddify -run '^(TestVetrOFFCandidatePanelContract|TestVetrOFFCandidateRawRuntimeAndStatistics|TestPinnedProtocolTransportMatrix)$' -count=1 -v -timeout=5m
+          go test ./internal/singbox -run '^(TestNativeOutboundBinaryMatrix|TestMASQUEBinaryConfig|TestVetrOFFWARPEndpointBinaryConfig)$' -count=1 -v -timeout=5m
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vetroff-core-${{ matrix.goos }}-${{ matrix.goarch }}
           path: |
             dist/vetroff-core-${{ matrix.goos }}-${{ matrix.goarch }}*
             !dist/*.bundle/**
