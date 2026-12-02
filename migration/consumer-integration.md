@@ -95,6 +95,21 @@ result for the exact revision under test. Record device results separately.
 The connectivity JSON includes the tested hostname and IPs. For acceptance
 records, keep only the relevant outcomes and omit endpoint identifiers.
 
+For each device, export the report before and after the network switch,
+then export a third report with an intentionally mismatched resolver
+certificate hostname. Allow a minute between checks for the Core cooldown.
+Verify them locally using the expected response status of your test server:
+
+```bash
+python3 scripts/verify-connectivity-exports.py --before before.json \
+  --after after.json --wrong-resolver wrong-resolver.json --http-status 204
+```
+
+The verifier prints only the passing address families and the DNS control
+result. Pair it with a network-change observation from the device and the
+VPN route cleanup check. A DNS error in a report is generic; the separate
+controlled certificate-mismatch case in CI verifies that specific cause.
+
 #### Android ARM64 lifecycle capture
 
 Download and extract the [experimental debug APK artifact](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46354499372/artifacts/15348293043)

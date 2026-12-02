@@ -495,6 +495,9 @@ def verify_budget(proxy_port, server_port, marker, client_log):
 DIAGNOSTIC_HOSTS = ("target.example.com", "control.example.com")
 DIAGNOSTIC_RESOLVER = "resolver.example.com"
 DIAGNOSTIC_IPV6 = "2606:4700:4700::1111"
+CONNECTIVITY_SCENARIOS = (
+    "connectivity", "connectivity-dual-stack", "connectivity-wrong-resolver", "connectivity-wrong-origin",
+)
 
 
 class DiagnosticHTTPSHandler(LocalHandler):
@@ -539,12 +542,17 @@ class DiagnosticDNSHandler(socketserver.StreamRequestHandler):
 def verify_diagnostic_report(report, scenario):
     if report.get("version") != 1 or report.get("scope") != "client-tunnel":
         raise RuntimeError(f"unexpected diagnostic report version or scope: {report}")
-    if scenario in ("connectivity", "connectivity-dual-stack"):
+    if scenario in CONNECTIVITY_SCENARIOS:
         if report.get("kind") != "connectivity" or not report.get("complete"):
             raise RuntimeError(f"missing completed connectivity report: {report}")
         ipv4, ipv6 = report["families"]
         if (ipv4["family"], ipv6["family"]) != ("ip4", "ip6"):
             raise RuntimeError(f"unexpected DNS families: {report['families']}")
+        if scenario == "connectivity-wrong-resolver":
+            for family in (ipv4, ipv6):
+                if (family["dns"]["outcome"], family["resolved"], family["addresses"]) != ("error", 0, []):
+                    raise RuntimeError(f"wrong resolver certificate did not stop the diagnostic: {family}")
+            return
         expected = [(ipv4, "1.0.0.1")]
         if scenario == "connectivity-dual-stack":
             expected.append((ipv6, DIAGNOSTIC_IPV6))
@@ -554,6 +562,11 @@ def verify_diagnostic_report(report, scenario):
             if (family["dns"]["outcome"], family["resolved"]) != ("ok", 1):
                 raise RuntimeError(f"unexpected DNS result: {family}")
             address, = family["addresses"]
+            if scenario == "connectivity-wrong-origin":
+                outcomes = tuple(address[stage]["outcome"] for stage in ("tcp", "tls", "http"))
+                if address["ip"] != ip or outcomes != ("ok", "certificate-error", "not-tested") or "httpStatus" in address:
+                    raise RuntimeError(f"wrong origin certificate did not stop HTTPS: {address}")
+                continue
             if address["ip"] != ip or address.get("httpStatus") != 204:
                 raise RuntimeError(f"unexpected pinned HTTPS response: {address}")
             if any(address[stage]["outcome"] != "ok" for stage in ("tcp", "tls", "http")):
@@ -569,7 +582,11 @@ def verify_diagnostic_report(report, scenario):
 
 
 def adaptive_diagnostic(binary, root, env, scenario):
-    with local_https_probe(root, env, DiagnosticHTTPSHandler, (*DIAGNOSTIC_HOSTS, DIAGNOSTIC_RESOLVER)), ExitStack() as stack:
+    certificate_hosts = (*DIAGNOSTIC_HOSTS, DIAGNOSTIC_RESOLVER)
+    if scenario == "connectivity-wrong-origin":
+        certificate_hosts = certificate_hosts[1:]
+    resolver_name = "unexpected.example.com" if scenario == "connectivity-wrong-resolver" else DIAGNOSTIC_RESOLVER
+    with local_https_probe(root, env, DiagnosticHTTPSHandler, certificate_hosts), ExitStack() as stack:
         dns = stack.enter_context(socketserver.ThreadingTCPServer(("127.0.0.1", 0), DiagnosticDNSHandler))
         dns.dual_stack = scenario == "connectivity-dual-stack"
         dns_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -611,10 +628,10 @@ def adaptive_diagnostic(binary, root, env, scenario):
             "--anti-dpi-probe-url", "https://127.0.0.1/health", "--anti-dpi-interval", "15s",
             "--anti-dpi-diagnostic-scope", "tunnel", "--anti-dpi-diagnostic-consent",
             "--anti-dpi-diagnostic-host", DIAGNOSTIC_HOSTS[0],
-            "--anti-dpi-diagnostic-dns-ip", "1.1.1.1", "--anti-dpi-diagnostic-dns-name", DIAGNOSTIC_RESOLVER,
+            "--anti-dpi-diagnostic-dns-ip", "1.1.1.1", "--anti-dpi-diagnostic-dns-name", resolver_name,
             "--anti-dpi-diagnostic-output", str(report_path),
         ]
-        if scenario in ("connectivity", "connectivity-dual-stack"):
+        if scenario in CONNECTIVITY_SCENARIOS:
             flags += ["--anti-dpi-diagnostic", "connectivity"]
         else:
             flags += [
@@ -633,7 +650,7 @@ def adaptive_diagnostic(binary, root, env, scenario):
         verify_diagnostic_report(json.loads(report_path.read_text(encoding="utf-8")), scenario)
         if report_path.stat().st_mode & 0o077:
             raise RuntimeError("diagnostic report is accessible to other users")
-        print(f"PASS: {scenario} verified certificate and pinned transport through the VLESS tunnel", flush=True)
+        print(f"PASS: {scenario} matched the expected diagnostic report through the VLESS tunnel", flush=True)
 
 
 def main():
@@ -647,7 +664,7 @@ def main():
     mode.add_argument("--adaptive-budget", action="store_true", help="verify the TCP budget over VLESS")
     mode.add_argument(
         "--adaptive-diagnostic",
-        choices=("connectivity", "connectivity-dual-stack", "utls-chrome-auto", "utls-firefox-auto", "utls-safari-auto"),
+        choices=(*CONNECTIVITY_SCENARIOS, "utls-chrome-auto", "utls-firefox-auto", "utls-safari-auto"),
         help="verify tunnel-bound diagnostics against a local TLS service",
     )
     args = parser.parse_args()

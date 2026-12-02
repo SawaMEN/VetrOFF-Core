@@ -92,6 +92,12 @@ jobs:
           - name: Dual-stack diagnostic destinations through a local VLESS tunnel
             mode: --adaptive-diagnostic
             argument: connectivity-dual-stack
+          - name: Diagnostic rejects a mismatched DoT certificate
+            mode: --adaptive-diagnostic
+            argument: connectivity-wrong-resolver
+          - name: Diagnostic rejects a mismatched HTTPS certificate
+            mode: --adaptive-diagnostic
+            argument: connectivity-wrong-origin
           - name: Chrome uTLS through a local VLESS tunnel
             mode: --adaptive-diagnostic
             argument: utls-chrome-auto
