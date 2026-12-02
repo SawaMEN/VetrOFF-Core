@@ -270,7 +270,17 @@ jobs:
           cd adaptive-app
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
           cp "$sdk/libhiddify-root.so" android/app/src/main/jniLibs/arm64-v8a/
-          (cd android && ./gradlew :app:assembleDebug --console=plain "-PadaptiveCoreAar=$sdk/hiddify-core.aar")
+          gradle_log="$RUNNER_TEMP/adaptive-android-gradle.log"
+          for attempt in 1 2 3; do
+            if (cd android && ./gradlew :app:assembleDebug --console=plain "-PadaptiveCoreAar=$sdk/hiddify-core.aar") 2>&1 | tee "$gradle_log"; then
+              break
+            fi
+            if [[ "$attempt" == 3 ]] || ! grep -Eq "could not resolve plugin artifact 'com\.android\.(application|test):" "$gradle_log"; then
+              exit 1
+            fi
+            echo "Google Maven plugin resolution failed; retrying (attempt $((attempt + 1)) of 3)."
+            sleep "$((attempt * 15))"
+          done
           apk=$(find build/app/outputs/apk/debug -name '*.apk' -type f | head -n 1)
           test -n "$apk"
           out="$GITHUB_WORKSPACE/dist/adaptive-android-app"

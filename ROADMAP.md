@@ -44,7 +44,7 @@ Client runtime target: VetrOFF-Core (used by the future client), not VetrOFF Cli
 - [x] Add explicit one-shot diagnostic CLI and local v1 JSON report export candidate.
 - [x] Add explicitly selected diagnostic-only uTLS browser presets to the existing Siberian-style report contract.
 - [ ] Verify physical socket binding on real hardware, additional platforms, GUI report export, real tunnel DNS/socket behavior and live uTLS profile handshakes.
-  [Authenticated DNS-over-TLS, dual-stack pinned HTTPS and Chrome, Firefox and Safari uTLS handshakes passed through a local VLESS server](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46358668073). Both experimental clients implement user-triggered tunnel diagnostics and JSON export. Their current builds and device checks, including physical binding, remain open.
+  [The local VLESS tests passed dual-stack DNS-over-TLS and HTTPS, rejected mismatched certificates at both stages, and verified the three uTLS profiles](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46824608614). The [macOS app and extension built with JSON export](https://github.com/SawaMEN/VetrOFF-Core/actions/runs/46823272614/job/143268100531). Android export packaging and device checks, including physical binding, remain open.
 - [x] Add explicit single-address TCP/TLS/HTTPS diagnosis without DNS resolution, with separate report kind.
 - [x] Add single-address report import in 3x-ui Anti-DPI.
 - [ ] Review additional DPI-CH-specific tests and validate real network behavior.
