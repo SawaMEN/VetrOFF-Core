@@ -8,6 +8,10 @@ on:
       - 'scripts/resolve-singbox-v5-reviewed.py'
       - '.github/workflows/singbox-rebase.yml'
       - 'patches/hiddify-sing-box/target-revision'
+      - 'scripts/prepare.sh'
+      - 'scripts/_common.sh'
+      - 'scripts/dependency-compat.sh'
+      - 'patches/dependencies/**'
   workflow_dispatch:
 permissions:
   contents: write
@@ -54,6 +58,30 @@ jobs:
           cache-dependency-path: .build/hiddify-core/go.sum
       - name: Run existing compatibility and regression tests
         run: bash scripts/test.sh --reuse-sources
+      - name: Test newly merged protocols
+        run: |
+          set -Eeuo pipefail
+          source scripts/_common.sh
+          verify_prepared_sources
+          cd "$WORK"
+          export CGO_ENABLED=0
+          tags=$(cli_tags)
+          go test -mod=readonly -count=1 -timeout=8m -tags "$tags" -ldflags '-checklinkname=0' -run '^TestH_(ConsistentHashing|ServerEndpointPeerUser|PeerUserWithoutServer|EndpointPeerUserOnFlowsAndDNS|SoarCloseDropsUnsentRequest)' -v github.com/sagernet/sing-box/protocol/group/balancer github.com/sagernet/sing-box/protocol/openvpn github.com/sagernet/sing-box/protocol/wireguard github.com/sagernet/sing-box/protocol/hiddify/soar | tee "$ROOT/.build/new-v5-tests.log"
+          for test in ConsistentHashingSpreadsSites ConsistentHashingStableAcrossReconnects ConsistentHashingMemberDown ServerEndpointPeerUser PeerUserWithoutServer EndpointPeerUserOnFlowsAndDNS SoarCloseDropsUnsentRequest; do
+            grep -F -- "--- PASS: TestH_$test " "$ROOT/.build/new-v5-tests.log"
+          done
+      - name: Build full Naive CLI
+        env:
+          GOOS: linux
+          GOARCH: amd64
+          VETROFF_NAIVE: '1'
+        run: bash scripts/build.sh --reuse-sources
+      - name: Exercise packaged Naive HTTP2 and HTTP3
+        run: |
+          package=$(mktemp -d)
+          tar -xzf dist/vetroff-core-linux-amd64.tar.gz -C "$package"
+          (cd "$package" && sha256sum -c SHA256SUMS)
+          python3 scripts/smoke-naive-cli.py "$package/vetroff-core-linux-amd64"
       - name: Upload dependency and build diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -63,5 +91,7 @@ jobs:
             .build/*.patch.log
             .build/patch-report.md
             .build/prepared-sources.lock
+            .build/nested-sources.lock
+            .build/new-v5-tests.log
           if-no-files-found: warn
           retention-days: 14

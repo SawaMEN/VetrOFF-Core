@@ -39,6 +39,16 @@ assert_sha() {
   fi
 }
 
+nested_manifest() {
+  local mode sha stage path nested
+  while read -r mode sha stage path; do
+    [[ "$mode" == 160000 ]] || continue
+    nested="$WORK/hiddify-sing-box/$path"
+    assert_sha "$nested" "$sha"
+    printf '%s %s %s\n' "$path" "$sha" "$(git -C "$nested" write-tree)"
+  done < <(git -C "$WORK/hiddify-sing-box" ls-files -s)
+}
+
 verify_prepared_sources() {
   source "$ROOT/.build/prepared-sources.lock"
   assert_sha "$WORK" "$CORE_SHA"
@@ -49,6 +59,7 @@ verify_prepared_sources() {
   assert_source_tree "$WORK/hiddify-sing-box" "$SING_TREE"
   assert_source_tree "$WORK/ray2sing" "$RAY_TREE"
   assert_source_tree "$WORK/hiddify-sing-box/replace/MasterDnsVPN" "$MASTERDNS_TREE"
+  diff -u "$ROOT/.build/nested-sources.lock" <(nested_manifest)
 }
 
 assert_source_tree() {

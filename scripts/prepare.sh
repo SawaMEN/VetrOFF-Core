@@ -112,8 +112,20 @@ fi
 core_tree=$(verify_patched_tree "$WORK" "$core" "$CORE_SHA" "$CORE_TREE")
 sing_tree=$(verify_patched_tree "$WORK/hiddify-sing-box" "$sing" "$SING_SHA" "$SING_TREE")
 ray_tree=$(verify_patched_tree "$WORK/ray2sing" "$ray" "$RAY_SHA" "$RAY_TREE")
+# Verify the original rebased trees before applying the explicit dependency overlay.
+source "$ROOT/scripts/dependency-compat.sh"
+core_tree=$(git -C "$WORK" write-tree)
+sing_tree=$(git -C "$WORK/hiddify-sing-box" write-tree)
 git -C "$WORK/hiddify-sing-box" -c 'url.https://github.com/.insteadOf=git@github.com:' \
   submodule update --init --recursive --jobs 4
+
+if [[ "$sing" == b11238d229fec1044638129e5bfb6d21ee81a46c ]]; then
+  soar="$WORK/hiddify-sing-box/replace/soar"
+  assert_sha "$soar" e18587bc9fb62f326124d1f3eb0ceb31708bd077
+  test ! -e "$soar/vetroff_abort.go"
+  cp "$ROOT/patches/dependencies/soar-abort.go" "$soar/vetroff_abort.go"
+  git -C "$soar" add -- vetroff_abort.go
+fi
 
 # The nested dependency overlay is part of the released source tree.
 mdns="$WORK/hiddify-sing-box/replace/MasterDnsVPN"
@@ -123,6 +135,7 @@ assert_sha "$mdns" "$mdns_base"
 apply_series masterdns "$mdns" "$mdns_base" "$mdns_base"
 mdns_tree=$(verify_patched_tree "$mdns" "$mdns_base" "$mdns_base" "$mdns_expected")
 
+nested_manifest > "$ROOT/.build/nested-sources.lock"
 cat > "$ROOT/.build/prepared-sources.lock" <<LOCK
 CORE_SHA=$core
 SING_SHA=$sing
