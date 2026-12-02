@@ -299,6 +299,12 @@ jobs:
             test -s "release/$name"
             cp "release/$name" "publish/$name"
           done
+          for name in vetroff-core-darwin-amd64 vetroff-core-darwin-arm64 vetroff-core-linux-amd64 vetroff-core-linux-arm64 vetroff-core-windows-amd64.exe; do
+            manifest="$name.sources.txt"
+            test -s "release/$manifest"
+            cp "release/$manifest" "publish/$manifest"
+            assets+=("$manifest")
+          done
           (cd publish && sha256sum "${assets[@]}" > SHA256SUMS && sha256sum -c SHA256SUMS)
           gh release create "$tag" publish/* --target "$GITHUB_SHA" \
             --title "VetrOFF-Core $version" --generate-notes

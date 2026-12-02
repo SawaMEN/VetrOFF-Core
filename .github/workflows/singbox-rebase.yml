@@ -61,18 +61,6 @@ jobs:
           cache-dependency-path: .build/hiddify-core/go.sum
       - name: Run existing compatibility and regression tests
         run: bash scripts/test.sh --reuse-sources
-      - name: Test newly merged protocols
-        run: |
-          set -Eeuo pipefail
-          source scripts/_common.sh
-          verify_prepared_sources
-          cd "$WORK"
-          export CGO_ENABLED=0
-          tags=$(cli_tags)
-          go test -mod=readonly -count=1 -timeout=8m -tags "$tags" -ldflags '-checklinkname=0' -run '^TestH_(ConsistentHashing|ServerEndpointPeerUser|PeerUserWithoutServer|EndpointPeerUserOnFlowsAndDNS|SoarCloseDropsUnsentRequest)' -v github.com/sagernet/sing-box/protocol/group/balancer github.com/sagernet/sing-box/protocol/openvpn github.com/sagernet/sing-box/protocol/wireguard github.com/sagernet/sing-box/protocol/hiddify/soar | tee "$ROOT/.build/new-v5-tests.log"
-          for test in ConsistentHashingSpreadsSites ConsistentHashingStableAcrossReconnects ConsistentHashingMemberDown ServerEndpointPeerUser PeerUserWithoutServer EndpointPeerUserOnFlowsAndDNS SoarCloseDropsUnsentRequest; do
-            grep -F -- "--- PASS: TestH_$test " "$ROOT/.build/new-v5-tests.log"
-          done
       - name: Build full Naive CLI
         env:
           GOOS: linux
@@ -95,6 +83,6 @@ jobs:
             .build/patch-report.md
             .build/prepared-sources.lock
             .build/nested-sources.lock
-            .build/new-v5-tests.log
+            .build/v5-regressions/merged-v5.log
           if-no-files-found: warn
           retention-days: 14

@@ -1,7 +1,8 @@
 # Independent sing-box v5 patch rebase
 
 Target: `b11238d229fec1044638129e5bfb6d21ee81a46c` (official Hiddify sing-box v5).
-Current candidate: `d43f078901de7091b9ea438dbf6a19af97209526`.
+Previous source pin: `d43f078901de7091b9ea438dbf6a19af97209526`.
+The 0.1.1 branch uses the target revision with the rebased overlay and OpenVPN repair.
 
 The old verified patch tree is reconstructed before migration. Rather than
 replaying every historical patch onto a tree containing the same fixes, the

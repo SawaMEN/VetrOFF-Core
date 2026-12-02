@@ -69,6 +69,10 @@ Cronet/Naive: $VETROFF_NAIVE
 Cronet revision: $cronet_revision
 Build tags: $tags
 PROVENANCE
+{
+  printf '\nNested dependency path, revision, patched tree:\n'
+  cat "$ROOT/.build/nested-sources.lock"
+} >> "$DIST/$name.sources.txt"
 if [[ "$GOOS/$GOARCH" == linux/amd64 && "$(uname -sm)" == 'Linux x86_64' ]]; then
   if [[ "$VETROFF_NAIVE" == 1 ]]; then
     printf '%s\n' '{"outbounds":[{"type":"naive","tag":"cronet-check","server":"127.0.0.1","server_port":443,"username":"build-check","password":"build-check","tls":{"enabled":true}}]}' > "$DIST/$name.bundle/naive-check.json"
