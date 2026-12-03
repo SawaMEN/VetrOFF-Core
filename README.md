@@ -4,7 +4,7 @@
 
 **Клиент и сервер VPN в одном консольном приложении**
 
-[![Скачать VetrOFF-Core 0.1.0](https://img.shields.io/badge/Скачать-0.1.0-6759DD?style=for-the-badge)](https://github.com/SawaMEN/VetrOFF-Core/releases/tag/v0.1.0)
+[![Скачать VetrOFF-Core](https://img.shields.io/badge/Скачать-6759DD?style=for-the-badge)](https://github.com/SawaMEN/VetrOFF-Core/releases/latest)
 
 [Руководство по настройке](USAGE.md) · [Все релизы](https://github.com/SawaMEN/VetrOFF-Core/releases)
 
