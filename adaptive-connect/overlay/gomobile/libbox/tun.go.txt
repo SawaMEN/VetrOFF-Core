@@ -1,0 +1,91 @@
+package libbox
+
+import (
+	"fmt"
+
+	engine "github.com/sagernet/sing-box/experimental/libbox"
+)
+
+type TunOptions interface {
+	GetInet4Address() RoutePrefixIterator
+	GetInet6Address() RoutePrefixIterator
+	GetDNSMode() *StringBox
+	GetDNSServerAddress() (StringIterator, error)
+	GetMTU() int32
+	GetAutoRoute() bool
+	GetStrictRoute() bool
+	GetInet4RouteAddress() RoutePrefixIterator
+	GetInet6RouteAddress() RoutePrefixIterator
+	GetInet4RouteExcludeAddress() RoutePrefixIterator
+	GetInet6RouteExcludeAddress() RoutePrefixIterator
+	GetInet4RouteRange() RoutePrefixIterator
+	GetInet6RouteRange() RoutePrefixIterator
+	GetIncludePackage() StringIterator
+	GetExcludePackage() StringIterator
+	IsHTTPProxyEnabled() bool
+	GetHTTPProxyServer() string
+	GetHTTPProxyServerPort() int32
+	GetHTTPProxyBypassDomain() StringIterator
+	GetHTTPProxyMatchDomain() StringIterator
+}
+
+type RoutePrefix struct{ value engine.RoutePrefix }
+
+func (p *RoutePrefix) Address() string { return p.value.Address }
+func (p *RoutePrefix) Prefix() int32   { return p.value.Prefix }
+func (p *RoutePrefix) Mask() string    { return p.value.Mask }
+func (p *RoutePrefix) String() string  { return fmt.Sprintf("%s/%d", p.Address(), p.Prefix()) }
+
+type RoutePrefixIterator interface {
+	Next() *RoutePrefix
+	HasNext() bool
+}
+
+func prefixes(values []engine.RoutePrefix) RoutePrefixIterator {
+	result := make([]*RoutePrefix, len(values))
+	for i, value := range values {
+		result[i] = &RoutePrefix{value}
+	}
+	return newIterator(result)
+}
+
+type tunOptions struct{ value engine.TunOptions }
+
+func (o *tunOptions) GetInet4Address() RoutePrefixIterator { return prefixes(o.value.Inet4Address) }
+func (o *tunOptions) GetInet6Address() RoutePrefixIterator { return prefixes(o.value.Inet6Address) }
+func (o *tunOptions) GetDNSMode() *StringBox               { return &StringBox{Value: o.value.DNSMode} }
+func (o *tunOptions) GetDNSServerAddress() (StringIterator, error) {
+	return newIterator(o.value.DNSServerAddress), nil
+}
+func (o *tunOptions) GetMTU() int32        { return o.value.MTU }
+func (o *tunOptions) GetAutoRoute() bool   { return o.value.AutoRoute }
+func (o *tunOptions) GetStrictRoute() bool { return o.value.StrictRoute }
+func (o *tunOptions) GetInet4RouteAddress() RoutePrefixIterator {
+	return prefixes(o.value.Inet4RouteAddress)
+}
+func (o *tunOptions) GetInet6RouteAddress() RoutePrefixIterator {
+	return prefixes(o.value.Inet6RouteAddress)
+}
+func (o *tunOptions) GetInet4RouteExcludeAddress() RoutePrefixIterator {
+	return prefixes(o.value.Inet4RouteExcludeAddress)
+}
+func (o *tunOptions) GetInet6RouteExcludeAddress() RoutePrefixIterator {
+	return prefixes(o.value.Inet6RouteExcludeAddress)
+}
+func (o *tunOptions) GetInet4RouteRange() RoutePrefixIterator {
+	return prefixes(o.value.Inet4RouteRange)
+}
+func (o *tunOptions) GetInet6RouteRange() RoutePrefixIterator {
+	return prefixes(o.value.Inet6RouteRange)
+}
+func (o *tunOptions) GetIncludePackage() StringIterator { return newIterator(o.value.IncludePackage) }
+func (o *tunOptions) GetExcludePackage() StringIterator { return newIterator(o.value.ExcludePackage) }
+func (o *tunOptions) IsHTTPProxyEnabled() bool          { return o.value.HTTPProxyEnabled }
+func (o *tunOptions) GetHTTPProxyServer() string        { return o.value.HTTPProxyServer }
+func (o *tunOptions) GetHTTPProxyServerPort() int32     { return o.value.HTTPProxyServerPort }
+func (o *tunOptions) GetHTTPProxyBypassDomain() StringIterator {
+	return newIterator(o.value.HTTPProxyBypassDomain)
+}
+func (o *tunOptions) GetHTTPProxyMatchDomain() StringIterator {
+	return newIterator(o.value.HTTPProxyMatchDomain)
+}

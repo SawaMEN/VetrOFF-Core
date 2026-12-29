@@ -1,0 +1,5 @@
+package libbox
+
+import engine "github.com/sagernet/sing-box/experimental/libbox"
+
+func GetTunnelFileDescriptor() int32 { return engine.GetTunnelFileDescriptor() }

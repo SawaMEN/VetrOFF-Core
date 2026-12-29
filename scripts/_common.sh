@@ -3,6 +3,15 @@ set -Eeuo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$ROOT/.build/hiddify-core"
 DIST="$ROOT/dist"
+# macOS ships shasum. Avoid waiting for a full Homebrew update on every build.
+checksum_sha256() {
+  if command -v sha256sum >/dev/null; then
+    sha256sum "$@"
+  else
+    shasum -a 256 "$@"
+  fi
+}
+
 submodule_commit() {
   local mode kind sha path
   read -r mode kind sha path < <(git -C "$ROOT" ls-tree HEAD -- "$1")
@@ -41,6 +50,7 @@ assert_sha() {
 
 nested_manifest() {
   local mode sha stage path nested
+  printf '%s %s %s\n' third_party/xray-core "$(git -C "$WORK/third_party/xray-core" rev-parse HEAD)" "$(git -C "$WORK/third_party/xray-core" write-tree)"
   while read -r mode sha stage path; do
     [[ "$mode" == 160000 ]] || continue
     nested="$WORK/hiddify-sing-box/$path"
@@ -59,11 +69,13 @@ verify_prepared_sources() {
   assert_sha "$WORK" "$CORE_SHA"
   assert_sha "$WORK/hiddify-sing-box" "$SING_SHA"
   assert_sha "$WORK/ray2sing" "$RAY_SHA"
-  assert_sha "$WORK/hiddify-sing-box/replace/MasterDnsVPN" "$MASTERDNS_SHA"
+  assert_sha "$WORK/hiddify-sing-box/replace/sing-vmess" "$SING_VMESS_SHA"
+  assert_sha "$WORK/third_party/xray-core" "$XRAY_SHA"
+  assert_source_tree "$WORK/third_party/xray-core" "$XRAY_TREE"
   assert_source_tree "$WORK" "$CORE_TREE"
   assert_source_tree "$WORK/hiddify-sing-box" "$SING_TREE"
   assert_source_tree "$WORK/ray2sing" "$RAY_TREE"
-  assert_source_tree "$WORK/hiddify-sing-box/replace/MasterDnsVPN" "$MASTERDNS_TREE"
+  assert_source_tree "$WORK/hiddify-sing-box/replace/sing-vmess" "$SING_VMESS_TREE"
   diff -u "$ROOT/.build/nested-sources.lock" <(nested_manifest)
 }
 
@@ -74,6 +86,10 @@ assert_source_tree() {
     echo "Prepared tree mismatch at $1: actual=$actual expected=$2" >&2
     exit 1
   fi
+}
+
+core_version_flags() {
+  printf '%s\n' "-X github.com/hiddify/hiddify-core/v2/hcommon/constants.Version=$1 -X github.com/hiddify/hiddify-core/cmd.singBoxRevision=${SING_SHA:0:12}"
 }
 
 cli_tags() {

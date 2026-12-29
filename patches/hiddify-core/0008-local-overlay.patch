@@ -1,0 +1,2879 @@
+diff --git a/v2/config/legacy_wireguard_test.go b/v2/config/legacy_wireguard_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..22aadeb2af8aff85569064ccd093ddfeb795a4f4
+--- /dev/null
++++ b/v2/config/legacy_wireguard_test.go
+@@ -0,0 +1,52 @@
++package config
++
++import (
++	"testing"
++
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/experimental/libbox"
++	"github.com/sagernet/sing-box/option"
++)
++
++// a sing-box JSON subscription with the removed legacy WireGuard outbound gets a WireGuard endpoint
++func TestLegacyWireGuardOutboundBecomesEndpoint(t *testing.T) {
++	ctx := libbox.BaseContext(nil)
++	options, err := ParseConfig(ctx, &ReadOptions{Content: `{"outbounds": [
++		{"type": "selector", "tag": "Select", "outbounds": ["wg", "proxy"]},
++		{"type": "socks", "tag": "proxy", "server": "127.0.0.1", "server_port": 1080},
++		{"type": "wireguard", "tag": "wg", "server": "198.51.100.1", "server_port": 51820,
++		 "local_address": "10.0.0.2/32", "private_key": "aGlkZGlmeS1oaWRkaWZ5LWhpZGRpZnktaGlkZGlmeT0=",
++		 "peer_public_key": "aGlkZGlmeS1oaWRkaWZ5LWhpZGRpZnktaGlkZGlmeT0=", "mtu": 1380}
++	]}`}, false, DefaultHiddifyOptions(), false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, outbound := range options.Outbounds {
++		if outbound.Tag == "wg" {
++			t.Fatalf("legacy WireGuard is still an outbound (%s)", outbound.Type)
++		}
++	}
++	if len(options.Endpoints) != 1 || options.Endpoints[0].Type != C.TypeWireGuard {
++		t.Fatalf("expected one WireGuard endpoint, got %+v", options.Endpoints)
++	}
++	endpoint := options.Endpoints[0].Options.(*option.WireGuardEndpointOptions)
++	if endpoint.Address[0].String() != "10.0.0.2/32" || len(endpoint.Peers) != 1 ||
++		endpoint.Peers[0].Address != "198.51.100.1" || endpoint.Peers[0].Port != 51820 {
++		t.Fatalf("unexpected endpoint: %+v", endpoint)
++	}
++	if err := libbox.CheckConfigOptions(options); err != nil {
++		t.Fatalf("sing-box rejected the converted config: %v", err)
++	}
++}
++
++// a JSON profile that is a single outbound object
++func TestSingleOutboundJSONProfile(t *testing.T) {
++	ctx := libbox.BaseContext(nil)
++	options, err := ParseConfig(ctx, &ReadOptions{Content: `{"type": "socks", "tag": "proxy", "server": "127.0.0.1", "server_port": 1080}`}, false, DefaultHiddifyOptions(), false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(options.Outbounds) != 1 || options.Outbounds[0].Tag != "proxy" {
++		t.Fatalf("expected the socks outbound, got %+v", options.Outbounds)
++	}
++}
+diff --git a/v2/config/naive_disabled_test.go b/v2/config/naive_disabled_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..ed411485744f64a30e4b6cfbd6b5c4042518f5d0
+--- /dev/null
++++ b/v2/config/naive_disabled_test.go
+@@ -0,0 +1,5 @@
++//go:build !with_naive_outbound
++
++package config
++
++const testNaiveOutboundIncluded = false
+diff --git a/v2/config/naive_enabled_test.go b/v2/config/naive_enabled_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..80197ac6f126b0cc83856a5e9f06c0289a638d9a
+--- /dev/null
++++ b/v2/config/naive_enabled_test.go
+@@ -0,0 +1,5 @@
++//go:build with_naive_outbound
++
++package config
++
++const testNaiveOutboundIncluded = true
+diff --git a/v2/config/network_anonymization.go b/v2/config/network_anonymization.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..1635b6299b5ab951fc0ec2e0fecbf1080222aa03
+--- /dev/null
++++ b/v2/config/network_anonymization.go
+@@ -0,0 +1,100 @@
++package config
++
++import (
++	"encoding/json"
++	"sync"
++
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/option"
++)
++
++type NetworkPrivacyPolicy struct {
++	BlockQUIC      bool `json:"privacy-anonymization-block-quic,omitempty"`
++	BlockSTUN      bool `json:"privacy-anonymization-block-stun,omitempty"`
++	BlockPlainHTTP bool `json:"privacy-anonymization-block-plain-http,omitempty"`
++	IsolateLAN     bool `json:"privacy-anonymization-isolate-lan,omitempty"`
++}
++
++var networkPrivacyState struct {
++	sync.RWMutex
++	policy NetworkPrivacyPolicy
++}
++
++func SetNetworkPrivacyPolicyJSON(policyJSON string) error {
++	var next NetworkPrivacyPolicy
++	if err := json.Unmarshal([]byte(policyJSON), &next); err != nil {
++		return err
++	}
++	networkPrivacyState.Lock()
++	networkPrivacyState.policy = next
++	networkPrivacyState.Unlock()
++	return nil
++}
++
++func networkPrivacyPolicy() NetworkPrivacyPolicy {
++	networkPrivacyState.RLock()
++	defer networkPrivacyState.RUnlock()
++	return networkPrivacyState.policy
++}
++
++func rejectPrivacyTraffic(match option.RawDefaultRule) option.Rule {
++	return option.Rule{
++		Type: C.RuleTypeDefault,
++		DefaultOptions: option.DefaultRule{
++			RawDefaultRule: match,
++			RuleAction: option.RuleAction{
++				Action:        C.RuleActionTypeReject,
++				RejectOptions: option.RejectActionOptions{Method: C.RuleActionRejectMethodDefault},
++			},
++		},
++	}
++}
++
++func applyNetworkPrivacy(options *option.Options) {
++	policy := networkPrivacyPolicy()
++	if !policy.BlockQUIC && !policy.BlockSTUN && !policy.BlockPlainHTTP && !policy.IsolateLAN {
++		return
++	}
++
++	rules := make([]option.Rule, 0, 7)
++	rules = append(rules, option.Rule{
++		Type: C.RuleTypeDefault,
++		DefaultOptions: option.DefaultRule{
++			RawDefaultRule: option.RawDefaultRule{Inbound: []string{InboundTUNTag}},
++			RuleAction:     option.RuleAction{Action: C.RuleActionTypeSniff},
++		},
++	})
++	if policy.IsolateLAN {
++		// The Android TUN DNS address is private too. Hijack DNS before rejecting
++		// private destinations so LAN isolation cannot cut off name resolution.
++		rules = append(rules,
++			option.Rule{
++				Type: C.RuleTypeDefault,
++				DefaultOptions: option.DefaultRule{
++					RawDefaultRule: option.RawDefaultRule{Inbound: []string{InboundTUNTag}, Port: []uint16{53}},
++					RuleAction:     option.RuleAction{Action: C.RuleActionTypeHijackDNS},
++				},
++			},
++			option.Rule{
++				Type: C.RuleTypeDefault,
++				DefaultOptions: option.DefaultRule{
++					RawDefaultRule: option.RawDefaultRule{Inbound: []string{InboundTUNTag}, Protocol: []string{C.ProtocolDNS}},
++					RuleAction:     option.RuleAction{Action: C.RuleActionTypeHijackDNS},
++				},
++			},
++		)
++	}
++	if policy.BlockQUIC {
++		rules = append(rules, rejectPrivacyTraffic(option.RawDefaultRule{Inbound: []string{InboundTUNTag}, Protocol: []string{C.ProtocolQUIC}}))
++	}
++	if policy.BlockSTUN {
++		rules = append(rules, rejectPrivacyTraffic(option.RawDefaultRule{Inbound: []string{InboundTUNTag}, Protocol: []string{C.ProtocolSTUN}}))
++	}
++	if policy.BlockPlainHTTP {
++		rules = append(rules, rejectPrivacyTraffic(option.RawDefaultRule{Inbound: []string{InboundTUNTag}, Protocol: []string{C.ProtocolHTTP}}))
++	}
++	if policy.IsolateLAN {
++		rules = append(rules, rejectPrivacyTraffic(option.RawDefaultRule{Inbound: []string{InboundTUNTag}, IPIsPrivate: true}))
++	}
++	options.Route.Rules = append(rules, options.Route.Rules...)
++}
+diff --git a/v2/config/network_anonymization_test.go b/v2/config/network_anonymization_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..c9f1fd308e1746d851e6dfe6083f45be29aa7081
+--- /dev/null
++++ b/v2/config/network_anonymization_test.go
+@@ -0,0 +1,97 @@
++package config
++
++import (
++	"fmt"
++	"testing"
++
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/option"
++)
++
++func TestNetworkPrivacyFiltersPrecedeRussianBypassInEveryMode(t *testing.T) {
++	defer SetNetworkPrivacyPolicyJSON("{}")
++	if err := SetNetworkPrivacyPolicyJSON(`{"privacy-anonymization-block-quic":true,"privacy-anonymization-block-stun":true,"privacy-anonymization-block-plain-http":true,"privacy-anonymization-isolate-lan":true}`); err != nil {
++		t.Fatal(err)
++	}
++	for _, mode := range []string{"off", "ru-bypass", "proxy-selected"} {
++		for _, full := range []bool{false, true} {
++			for _, community := range []bool{false, true} {
++				t.Run(fmt.Sprintf("%s/full=%v/community=%v", mode, full, community), func(t *testing.T) {
++					h := DefaultHiddifyOptions()
++					h.PrivacyRoutingMode, h.FullTunnel, h.HandbookRouting = mode, full, community
++					h.PrivacyRussianNetworkBypass = true
++					options := &option.Options{Route: &option.RouteOptions{}, DNS: &option.DNSOptions{}}
++					applyRegionalPrivacy(options, h)
++					rejects := 0
++					for _, rule := range options.Route.Rules {
++						r := rule.DefaultOptions
++						if r.Action == C.RuleActionTypeReject {
++							rejects++
++						}
++						if r.Action == C.RuleActionTypeRoute {
++							if rejects != 4 {
++								t.Fatalf("destination route bypasses enabled privacy filters: saw %d rejects", rejects)
++							}
++							if r.RouteOptions.Outbound.Tag != OutboundDirectTag || len(r.DomainSuffix) == 0 || r.DomainSuffix[0] != "ru" {
++								t.Fatal("Russian network exception must still be the first destination route")
++							}
++							return
++						}
++					}
++					t.Fatal("missing Russian destination route")
++				})
++			}
++		}
++	}
++}
++
++func TestNetworkPrivacyPolicyPrependsExperimentalFilters(t *testing.T) {
++	defer SetNetworkPrivacyPolicyJSON("{}")
++	if err := SetNetworkPrivacyPolicyJSON(`{
++		"privacy-anonymization-block-quic":true,
++		"privacy-anonymization-block-stun":true,
++		"privacy-anonymization-block-plain-http":true,
++		"privacy-anonymization-isolate-lan":true
++	}`); err != nil {
++		t.Fatal(err)
++	}
++
++	options := &option.Options{Route: &option.RouteOptions{Rules: []option.Rule{{
++		Type: C.RuleTypeDefault,
++		DefaultOptions: option.DefaultRule{
++			RuleAction: option.RuleAction{Action: C.RuleActionTypeRoute, RouteOptions: option.RouteActionOptions{Outbound: option.OutboundReference{Tag:OutboundDirectTag}}},
++		},
++	}}}}
++	applyNetworkPrivacy(options)
++
++	if len(options.Route.Rules) != 8 {
++		t.Fatalf("expected 7 privacy rules before the existing rule, got %d", len(options.Route.Rules))
++	}
++	if options.Route.Rules[0].DefaultOptions.Action != C.RuleActionTypeSniff {
++		t.Fatal("privacy protocol filters must be preceded by sniffing")
++	}
++	if options.Route.Rules[1].DefaultOptions.Action != C.RuleActionTypeHijackDNS ||
++		len(options.Route.Rules[1].DefaultOptions.Port) != 1 || options.Route.Rules[1].DefaultOptions.Port[0] != 53 {
++		t.Fatalf("expected DNS port hijack before LAN isolation, got %#v", options.Route.Rules[1].DefaultOptions)
++	}
++	if options.Route.Rules[2].DefaultOptions.Action != C.RuleActionTypeHijackDNS {
++		t.Fatalf("expected protocol DNS hijack before LAN isolation, got %#v", options.Route.Rules[2].DefaultOptions)
++	}
++	protocols := []string{C.ProtocolQUIC, C.ProtocolSTUN, C.ProtocolHTTP}
++	for i, protocol := range protocols {
++		rule := options.Route.Rules[i+3].DefaultOptions
++		if rule.Action != C.RuleActionTypeReject || len(rule.Protocol) != 1 || rule.Protocol[0] != protocol {
++			t.Fatalf("unexpected protocol privacy rule %d: %#v", i, rule)
++		}
++		if len(rule.Inbound) != 1 || rule.Inbound[0] != InboundTUNTag {
++			t.Fatalf("privacy rule must be scoped to TUN: %#v", rule)
++		}
++	}
++	lan := options.Route.Rules[6].DefaultOptions
++	if lan.Action != C.RuleActionTypeReject || !lan.IPIsPrivate {
++		t.Fatalf("expected private-network isolation rule, got %#v", lan)
++	}
++	if options.Route.Rules[7].DefaultOptions.Action != C.RuleActionTypeRoute {
++		t.Fatal("existing routes must remain after privacy filters")
++	}
++}
+diff --git a/v2/config/olcrtc_test.go b/v2/config/olcrtc_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..86b12b6f4ef86e5d29d2e3670e54c87eeb379842
+--- /dev/null
++++ b/v2/config/olcrtc_test.go
+@@ -0,0 +1,59 @@
++package config
++
++import (
++	"strings"
++	"testing"
++
++	"github.com/sagernet/sing-box/experimental/libbox"
++	"github.com/sagernet/sing-box/option"
++)
++
++// Ensure UI import and native ProfileValidation share the same real parser.
++// No network or WebRTC endpoint is contacted by this unit test.
++func TestOlcRTCRealConfigParsing(t *testing.T) {
++	const key = "d823fa01cb3e0609b67322f7cf984c4ee2e4ce2e294936fc24ef38c9e59f4799"
++	const room = "https://meet.jit.si/myroom"
++	raw := "olcrtc://jitsi?datachannel@" + room + "#" + key + "$Test"
++	parsed, err := ParseConfig(libbox.BaseContext(nil), &ReadOptions{Content: raw}, false, nil, false)
++	if err != nil {
++		t.Fatalf("cannot parse real olcrtc profile: %v", err)
++	}
++	if len(parsed.Outbounds) != 1 || parsed.Outbounds[0].Type != "olcrtc" {
++		t.Fatal("olcrtc outbound not preserved through core parser")
++	}
++	opts, ok := parsed.Outbounds[0].Options.(*option.OlcRTCOutboundOptions)
++	if !ok || opts.Provider != "jitsi" || opts.Transport != "datachannel" || opts.RoomID != room || opts.Key != key {
++		t.Fatal("olcrtc options lost or changed by the core parser")
++	}
++	if !strings.HasPrefix(parsed.Outbounds[0].Tag, "Test §") {
++		t.Fatal("metadata label was not preserved")
++	}
++}
++
++func TestOlcRTCFullJSONProfile(t *testing.T) {
++	const key = "d823fa01cb3e0609b67322f7cf984c4ee2e4ce2e294936fc24ef38c9e59f4799"
++	raw := `{"outbounds":[{"type":"olcrtc","tag":"webrtc","provider":"jitsi","transport":"datachannel","room_id":"https://meet.jit.si/myroom","key":"` + key + `"}]}`
++	parsed, err := ParseConfig(libbox.BaseContext(nil), &ReadOptions{Content: raw}, false, nil, false)
++	if err != nil {
++		t.Fatalf("cannot parse full JSON profile: %v", err)
++	}
++	if len(parsed.Outbounds) != 1 || parsed.Outbounds[0].Type != "olcrtc" {
++		t.Fatal("JSON olcrtc outbound lost")
++	}
++}
++
++func TestOlcRTCRejectsIgnoredProxyDetour(t *testing.T) {
++	const key = "d823fa01cb3e0609b67322f7cf984c4ee2e4ce2e294936fc24ef38c9e59f4799"
++	raw := "olcrtc://jitsi?datachannel@room#" + key + " -> socks5://127.0.0.1:1080"
++	_, handled, err := parsePanelLinks(libbox.BaseContext(nil), raw)
++	if !handled || err == nil || !strings.Contains(err.Error(), "detour") {
++		t.Fatalf("ignored olcrtc detour accepted: %v", err)
++	}
++}
++
++func TestOlcRTCRoomQueryIsNotFinalMask(t *testing.T) {
++	mask, err := parseFinalMask("olcrtc://jitsi?datachannel@https://meet.jit.si/room?fm=%invalid#" + strings.Repeat("a", 64))
++	if err != nil || mask != nil {
++		t.Fatalf("provider query treated as a mask: %v", err)
++	}
++}
+diff --git a/v2/config/panel_finalmask.go b/v2/config/panel_finalmask.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..55b146cb46ce65ada07a2766375f7adea423e47f
+--- /dev/null
++++ b/v2/config/panel_finalmask.go
+@@ -0,0 +1,72 @@
++package config
++
++import (
++	"encoding/json"
++	"github.com/hiddify/hiddify-core/v2/config/paneluri"
++	"net/url"
++	"regexp"
++	"strings"
++
++	"github.com/sagernet/sing-box/hiddify/finalmask"
++	T "github.com/sagernet/sing-box/option"
++	E "github.com/sagernet/sing/common/exceptions"
++	sjson "github.com/sagernet/sing/common/json"
++)
++
++var finalMaskQueryPattern = regexp.MustCompile(`[?&]fm=([^&#]*)`)
++
++// finalMaskParam returns the Xray finalmask JSON of a link: the fm= query parameter
++// (URL-encoded) or, for base64 vmess links, the "fm" key (a JSON string or object).
++func finalMaskParam(config string) (string, error) {
++	// olcRTC's room may itself be a URL with arbitrary query parameters.
++	// Those parameters belong to the provider, not to this config parser.
++	scheme, _, _ := strings.Cut(config, "://")
++	if strings.EqualFold(scheme, "olcrtc") {
++		return "", nil
++	}
++	if match := finalMaskQueryPattern.FindStringSubmatch(config); match != nil {
++		return url.QueryUnescape(match[1])
++	}
++	scheme, rest, ok := strings.Cut(config, "://")
++	if !ok || scheme != "vmess" && scheme != "svmess" {
++		return "", nil
++	}
++	decoded, err := paneluri.DecodeBase64(rest)
++	if err != nil {
++		return "", nil
++	}
++	var data map[string]json.RawMessage
++	if json.Unmarshal([]byte(decoded), &data) != nil {
++		return "", nil
++	}
++	raw := data["fm"]
++	var str string
++	if json.Unmarshal(raw, &str) == nil {
++		return str, nil
++	}
++	if len(raw) > 0 && raw[0] == '{' {
++		return string(raw), nil
++	}
++	return "", nil
++}
++
++func parseFinalMask(config string) (*T.FinalMaskOptions, error) {
++	content, err := finalMaskParam(config)
++	if err != nil {
++		return nil, E.Cause(err, "decode fm")
++	}
++	if strings.TrimSpace(content) == "" {
++		return nil, nil
++	}
++	var options T.FinalMaskOptions
++	if err := sjson.Unmarshal([]byte(content), &options); err != nil {
++		return nil, E.Cause(err, "parse fm")
++	}
++	if _, err := finalmask.Build(&options); err != nil {
++		return nil, E.Cause(err, "fm")
++	}
++	if options.IsEmpty() {
++		return nil, nil
++	}
++	return &options, nil
++}
+diff --git a/v2/config/panel_json.go b/v2/config/panel_json.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..00c77a972694b2aa5f73d63c539fc5c28fe665be
+--- /dev/null
++++ b/v2/config/panel_json.go
+@@ -0,0 +1,115 @@
++package config
++
++import "fmt"
++
++// The panel's /singbox/ endpoint can return an array of full configurations,
++// whereas most clients return an array of outbounds. Keep both forms valid.
++func mergePanelJSONArray(target map[string]interface{}, entries []interface{}) error {
++	if len(entries) == 0 {
++		return fmt.Errorf("[SingboxParser] no outbounds found")
++	}
++	outbounds, endpoints := []interface{}{}, []interface{}{}
++	for i, value := range entries {
++		object, ok := value.(map[string]interface{})
++		if !ok {
++			return fmt.Errorf("subscription entry %d at index %d must be an object", i+1, i)
++		}
++		if object["outbounds"] == nil && object["endpoints"] == nil {
++			kind, _ := object["type"].(string)
++			if kind == "masque-client" || kind == "awg" || kind == "wireguard" {
++				endpoints = append(endpoints, object)
++			} else {
++				outbounds = append(outbounds, object)
++			}
++			continue
++		}
++		tags := map[string]string{}
++		for _, key := range []string{"outbounds", "endpoints"} {
++			if object[key] == nil {
++				continue
++			}
++			items, ok := object[key].([]interface{})
++			if !ok {
++				return fmt.Errorf("subscription entry %d has invalid %s", i+1, key)
++			}
++			for n, item := range items {
++				proxy, ok := item.(map[string]interface{})
++				if !ok {
++					return fmt.Errorf("subscription entry %d contains an invalid proxy", i+1)
++				}
++				tag, _ := proxy["tag"].(string)
++				if tag == "" {
++					tag = fmt.Sprintf("%s-%d", key, n+1)
++					proxy["tag"] = tag
++				}
++				if _, exists := tags[tag]; exists {
++					return fmt.Errorf("subscription entry %d contains duplicate proxy tags", i+1)
++				}
++				tags[tag] = fmt.Sprintf("panel-%d/%s", i+1, tag)
++			}
++		}
++		for _, key := range []string{"outbounds", "endpoints"} {
++			items, _ := object[key].([]interface{})
++			for _, item := range items {
++				proxy := item.(map[string]interface{})
++				proxy["tag"] = tags[proxy["tag"].(string)]
++				remapPanelProxy(proxy, tags)
++				// Importing proxy-only configs uses the application's DNS policy.
++				// Per-profile resolver tags would point at discarded DNS servers.
++				delete(proxy, "domain_resolver")
++				if key == "endpoints" {
++					endpoints = append(endpoints, proxy)
++				} else {
++					outbounds = append(outbounds, proxy)
++				}
++			}
++		}
++	}
++	target["outbounds"], target["endpoints"] = outbounds, endpoints
++	stripPanelResolverReferences(target)
++	return nil
++}
++
++func remapPanelProxy(value interface{}, tags map[string]string) {
++	switch object := value.(type) {
++	case map[string]interface{}:
++		for key, child := range object {
++			switch key {
++			case "detour", "default", "download_detour":
++				if text, ok := child.(string); ok && tags[text] != "" {
++					object[key] = tags[text]
++				}
++			case "outbounds":
++				if values, ok := child.([]interface{}); ok {
++					for i, value := range values {
++						if text, ok := value.(string); ok && tags[text] != "" {
++							values[i] = tags[text]
++						}
++					}
++				}
++			default:
++				remapPanelProxy(child, tags)
++			}
++		}
++	case []interface{}:
++		for _, child := range object {
++			remapPanelProxy(child, tags)
++		}
++	}
++}
++
++// Resolver tag references from a complete profile cannot survive proxy-only
++// import, which intentionally uses the application's DNS configuration.
++func stripPanelResolverReferences(value interface{}) {
++	switch object := value.(type) {
++	case map[string]interface{}:
++		delete(object, "domain_resolver")
++		for _, child := range object {
++			stripPanelResolverReferences(child)
++		}
++	case []interface{}:
++		for _, child := range object {
++			stripPanelResolverReferences(child)
++		}
++	}
++}
+diff --git a/v2/config/panel_links.go b/v2/config/panel_links.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..a03a8ac44e0acf26741e7f9bd248aff049b0e263
+--- /dev/null
++++ b/v2/config/panel_links.go
+@@ -0,0 +1,228 @@
++package config
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"net/url"
++	"strings"
++
++	"github.com/hiddify/hiddify-core/v2/config/paneluri"
++	"github.com/hiddify/ray2sing/ray2sing"
++	"github.com/sagernet/sing-box/option"
++)
++
++// Unlike ray2sing's permissive batch parser this path never drops a failed
++// entry, and never writes a credential-bearing URI to stderr.
++func parsePanelLinks(ctx context.Context, content string) (options *option.Options, handled bool, err error) {
++	text := strings.TrimSpace(content)
++	if !strings.Contains(text, "://") {
++		if decoded, e := paneluri.DecodeBase64(strings.Join(strings.Fields(text), "")); e == nil {
++			text = strings.TrimSpace(string(decoded))
++		}
++	}
++	// Plain subscriptions retain upstream diagnostics, new schemes and helper tags.
++	// Use the panel parser for mixed lists, panel protocols and explicit chains.
++	panel := false
++	for _, line := range strings.Split(text, "\n") {
++		line = strings.TrimSpace(line)
++		if strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
++			continue
++		}
++		scheme, _, _ := strings.Cut(line, ":")
++		if paneluri.Handles(strings.ToLower(scheme)) || strings.Contains(line, " -> ") || strings.HasPrefix(strings.ToLower(line), "naive+") {
++			panel = true
++			break
++		}
++	}
++	if !panel {
++		return nil, false, nil
++	}
++	first := ""
++	for _, line := range strings.Split(text, "\n") {
++		line = strings.TrimSpace(line)
++		if line != "" && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "//") {
++			first = line
++			break
++		}
++	}
++	if !strings.Contains(first, "://") && !strings.HasPrefix(first, "fptn:") {
++		return nil, false, nil
++	}
++	defer func() {
++		if recover() != nil {
++			options = nil
++			handled = true
++			err = fmt.Errorf("invalid proxy share configuration")
++		}
++	}()
++	options = &option.Options{}
++	count := 0
++	for number, line := range strings.Split(text, "\n") {
++		if err := ctx.Err(); err != nil {
++			return nil, true, err
++		}
++		line = strings.TrimSpace(line)
++		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
++			continue
++		}
++		chain := strings.Split(line, " -> ")
++		detour := ""
++		for i := len(chain) - 1; i >= 0; i-- {
++			link := strings.TrimSpace(chain[i])
++			scheme, _, _ := strings.Cut(link, ":")
++			scheme = strings.ToLower(scheme)
++			if len(scheme) > 32 || strings.IndexFunc(scheme, func(r rune) bool {
++				return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '+' || r == '-' || r == '.')
++			}) >= 0 {
++				return nil, true, fmt.Errorf("share line %d: invalid proxy scheme", number+1)
++			}
++			// olcRTC owns its provider sockets and cannot dial through another
++			// outbound. Reject a chain we would otherwise silently ignore.
++			if scheme == "vetroff" && len(chain) > 1 {
++				return nil, true, fmt.Errorf("share line %d: vetroff cannot be chained with another proxy", number+1)
++			}
++			if scheme == "olcrtc" && detour != "" {
++				return nil, true, fmt.Errorf("share line %d: olcrtc cannot use a proxy detour", number+1)
++			}
++			var parsed *option.Options
++			if paneluri.Handles(scheme) {
++				result, e := paneluri.Parse(link)
++				if e != nil {
++					return nil, true, fmt.Errorf("share line %d (%s): %w", number+1, scheme, e)
++				}
++				if len(chain) > 1 && len(result.Outbounds)+len(result.Endpoints) != 1 {
++					return nil, true, fmt.Errorf("share line %d: multi-server profiles cannot form a proxy chain", number+1)
++				}
++				data, e := json.Marshal(result)
++				if e != nil {
++					return nil, true, fmt.Errorf("cannot encode proxy configuration")
++				}
++				parsed = &option.Options{}
++				if parsed.UnmarshalJSONContext(ctx, data) != nil {
++					return nil, true, fmt.Errorf("share line %d (%s): unsupported or invalid native options", number+1, scheme)
++				}
++			} else {
++				var e error
++				parsed, e = parseKnownLink(link, scheme)
++				if _, known := panelStandardParsers[scheme]; !known && e != nil {
++					parsed, e = ray2sing.Ray2SingboxOptions(ctx, link, false)
++				}
++				if e != nil || parsed == nil {
++					return nil, true, fmt.Errorf("share line %d (%s): invalid or unsupported proxy configuration", number+1, scheme)
++				}
++			}
++
++			mask, maskErr := parseFinalMask(link)
++			if maskErr != nil {
++				return nil, true, fmt.Errorf("share line %d: invalid final mask", number+1)
++			}
++			if mask != nil {
++				apply := func(value any) {
++					if wrapper, ok := value.(option.DialerOptionsWrapper); ok {
++						d := wrapper.TakeDialerOptions()
++						d.FinalMask = mask
++						wrapper.ReplaceDialerOptions(d)
++					}
++				}
++				for _, out := range parsed.Outbounds {
++					apply(out.Options)
++				}
++				for _, end := range parsed.Endpoints {
++					apply(end.Options)
++				}
++			}
++			for _, base := range parsed.Outbounds {
++				if base.Tag == "" {
++					base.Tag = base.Type
++				}
++				base.Tag += fmt.Sprintf(" § %d", count)
++				count++
++				if dialer, ok := base.Options.(option.DialerOptionsWrapper); ok && detour != "" {
++					d := dialer.TakeDialerOptions()
++					d.Detour = option.OutboundReference{Tag: detour}
++					dialer.ReplaceDialerOptions(d)
++				}
++				detour = base.Tag
++				options.Outbounds = append(options.Outbounds, base)
++			}
++			for _, base := range parsed.Endpoints {
++				if base.Tag == "" {
++					base.Tag = base.Type
++				}
++				base.Tag += fmt.Sprintf(" § %d", count)
++				count++
++				if dialer, ok := base.Options.(option.DialerOptionsWrapper); ok && detour != "" {
++					d := dialer.TakeDialerOptions()
++					d.Detour = option.OutboundReference{Tag: detour}
++					dialer.ReplaceDialerOptions(d)
++				}
++				detour = base.Tag
++				options.Endpoints = append(options.Endpoints, base)
++			}
++		}
++	}
++	if count == 0 {
++		return nil, true, fmt.Errorf("no proxy share configurations found")
++	}
++	return options, true, nil
++}
++
++var panelStandardParsers = map[string]ray2sing.ParserFunc{
++	"vmess": ray2sing.VmessSingbox, "svmess": ray2sing.VmessSingbox,
++	"vless": ray2sing.VlessSingbox, "svless": ray2sing.VlessSingbox,
++	"trojan": ray2sing.TrojanSingbox, "strojan": ray2sing.TrojanSingbox,
++	"ss": ray2sing.ShadowsocksSingbox, "tuic": ray2sing.TuicSingbox,
++	"hysteria": ray2sing.HysteriaSingbox, "hy": ray2sing.HysteriaSingbox,
++	"hysteria2": ray2sing.Hysteria2Singbox, "hy2": ray2sing.Hysteria2Singbox,
++	"ssh": ray2sing.SSHSingbox, "naive": ray2sing.NaiveSingbox,
++	"naive+https": ray2sing.NaiveSingbox, "naive+quic": ray2sing.NaiveSingbox,
++	"anytls": ray2sing.AnyTLSSingbox, "ssconf": ray2sing.BeepassSingbox,
++	"direct": ray2sing.DirectSingbox, "socks": ray2sing.SocksSingbox,
++	"socks5": ray2sing.SocksSingbox, "phttp": ray2sing.HttpSingbox,
++	"phttps": ray2sing.HttpsSingbox, "http": ray2sing.HttpSingbox, "https": ray2sing.HttpsSingbox,
++	"xvmess": ray2sing.VmessXray, "xvless": ray2sing.VlessXray,
++	"xtrojan": ray2sing.TrojanXray, "xdirect": ray2sing.DirectXray,
++	"psiphon": ray2sing.PsiphonSingbox, "dnstt": ray2sing.DnsttSingbox,
++}
++
++func parseKnownLink(link, scheme string) (*option.Options, error) {
++	if parser, ok := panelStandardParsers[scheme]; ok {
++		out, err := parser(link)
++		if err != nil || out == nil {
++			return nil, fmt.Errorf("invalid proxy")
++		}
++		if vless, ok := out.Options.(*option.VLESSOutboundOptions); ok {
++			u, err := url.Parse(link)
++			if err != nil {
++				return nil, fmt.Errorf("invalid VLESS URL")
++			}
++			// ray2sing predates VLESS ML-KEM encryption and otherwise discards it.
++			vless.Encryption = u.Query().Get("encryption")
++		}
++		if naive, ok := out.Options.(*option.NaiveOutboundOptions); ok {
++			u, err := url.Parse(link)
++			if err != nil {
++				return nil, fmt.Errorf("invalid Naive URL")
++			}
++			q := u.Query()
++			naive.QUIC = scheme == "naive+quic" || q.Get("quic") == "1" || q.Get("quic") == "true"
++			naive.QUICCongestionControl = q.Get("quic_congestion_control")
++		}
++		return &option.Options{Outbounds: []option.Outbound{*out}}, nil
++	}
++	var parser ray2sing.EndpointParserFunc
++	switch scheme {
++	case "wg", "wireguard", "awg":
++		parser = ray2sing.AWGSingbox
++	case "warp":
++		parser = ray2sing.WarpSingbox
++	default:
++		return nil, fmt.Errorf("unsupported protocol")
++	}
++	endpoint, err := parser(link)
++	if err != nil || endpoint == nil {
++		return nil, fmt.Errorf("invalid endpoint")
++	}
++	return &option.Options{Endpoints: []option.Endpoint{*endpoint}}, nil
++}
+diff --git a/v2/config/panel_parser_test.go b/v2/config/panel_parser_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..86994c667d047ae9b372a98b31c873e3b8682346
+--- /dev/null
++++ b/v2/config/panel_parser_test.go
+@@ -0,0 +1,92 @@
++package config
++
++import (
++	"encoding/base64"
++	"strings"
++	"testing"
++
++	"github.com/sagernet/sing-box/experimental/libbox"
++	"github.com/sagernet/sing-box/option"
++)
++
++func TestPanelSnellRawAndBase64(t *testing.T) {
++	links := "# profile-title: panel\nsnell://psk@server.example:443?version=4&userkey=per-user&obfs=http&obfs-host=www.example\ntrojan://password@server.example:8443?security=tls#Second"
++	for _, text := range []string{links, base64.StdEncoding.EncodeToString([]byte(links))} {
++		parsed, err := ParseConfig(libbox.BaseContext(nil), &ReadOptions{Content: text}, false, nil, false)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if len(parsed.Outbounds) != 2 {
++			t.Fatal("a mixed subscription lost an outbound")
++		}
++		snell := parsed.Outbounds[0].Options.(*option.SnellOutboundOptions)
++		if snell.UserKey != "per-user" || snell.ObfsOptions.ObfsHost != "www.example" {
++			t.Fatal("Snell user key or obfuscation lost")
++		}
++	}
++}
++
++func TestPanelMixedSubscriptionRejectsUnsupportedEntry(t *testing.T) {
++	_, err := ParseConfig(libbox.BaseContext(nil), &ReadOptions{Content: "trojan://password@server.example:443\nsudoku://secret"}, false, nil, false)
++	if err == nil || strings.Contains(err.Error(), "secret") || !strings.Contains(err.Error(), "sudoku") {
++		t.Fatal("unsupported entry was dropped or error leaked credentials")
++	}
++}
++
++func TestPanelPreservesVLESSEncryptionAndNaiveTransport(t *testing.T) {
++	parsed, err := parseKnownLink("vless://00000000-0000-0000-0000-000000000001@server.example:443?encryption=mlkem-test&type=tcp", "vless")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if parsed.Outbounds[0].Options.(*option.VLESSOutboundOptions).Encryption != "mlkem-test" {
++		t.Fatal("VLESS encryption parameter dropped")
++	}
++	parsed, err = parseKnownLink("naive://user:password@server.example:443?quic=0", "naive")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if parsed.Outbounds[0].Options.(*option.NaiveOutboundOptions).QUIC {
++		t.Fatal("quic=0 enabled QUIC")
++	}
++	parsed, err = parseKnownLink("naive+quic://user:password@server.example:443?quic_congestion_control=bbr", "naive+quic")
++	if err != nil {
++		t.Fatal(err)
++	}
++	naive := parsed.Outbounds[0].Options.(*option.NaiveOutboundOptions)
++	if !naive.QUIC || naive.QUICCongestionControl != "bbr" {
++		t.Fatal("Naive QUIC settings dropped")
++	}
++}
++
++func TestPanelConfigurationArrayNamespacesDetours(t *testing.T) {
++	text := `[
++	{"outbounds":[{"type":"shadowsocks","tag":"proxy","server":"one.example","server_port":443,"method":"aes-128-gcm","password":"password","detour":"tls"},{"type":"shadowtls","tag":"tls","server":"one.example","server_port":443,"version":3,"password":"tls-password","tls":{"enabled":true,"server_name":"one.example"}},{"type":"direct","tag":"direct"}],"route":{"final":"proxy"}},
++	{"outbounds":[{"type":"trojan","tag":"proxy","server":"two.example","server_port":443,"password":"password","tls":{"enabled":true}},{"type":"direct","tag":"direct"}],"route":{"final":"proxy"}}
++	]`
++	parsed, err := ParseConfig(libbox.BaseContext(nil), &ReadOptions{Content: text}, false, nil, false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(parsed.Outbounds) != 5 {
++		t.Fatal("configuration array lost proxies")
++	}
++	ss := parsed.Outbounds[0].Options.(*option.ShadowsocksOutboundOptions)
++	if parsed.Outbounds[0].Tag != "panel-1/proxy" || ss.Detour.Tag != "panel-1/tls §hide§" || ss.Detour.Tag != parsed.Outbounds[1].Tag || parsed.Outbounds[3].Tag != "panel-2/proxy" {
++		t.Fatal("proxy tags or detours collide")
++	}
++	_, err = ParseConfig(libbox.BaseContext(nil), &ReadOptions{Content: text}, false, nil, true)
++	if err == nil {
++		t.Fatal("array silently discarded incompatible routing policies in full-config mode")
++	}
++}
++
++func TestPanelEndpointArrayIsNotOutboundArray(t *testing.T) {
++	// Check options parsing, without starting the endpoint or requiring an OS TUN.
++	parsed, err := parseConfigContent(libbox.BaseContext(nil), []byte(`[{"outbounds":[{"type":"direct","tag":"direct"}],"endpoints":[{"type":"masque-client","tag":"proxy","server":"server.example","server_port":443,"username":"user","password":"password","version":2,"tls":{"enabled":true}}]}]`), false, nil, false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(parsed.Endpoints) != 1 || parsed.Endpoints[0].Tag != "panel-1/proxy" {
++		t.Fatal("MASQUE endpoint was not preserved")
++	}
++}
+diff --git a/v2/config/panel_uri_test.go b/v2/config/panel_uri_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..ab8a86215d54ffe0e4d56180b6dfd10bbd73ff9c
+--- /dev/null
++++ b/v2/config/panel_uri_test.go
+@@ -0,0 +1,283 @@
++package config
++
++// Every URI variant hiddifypanel emits (proxy_v3/proxy_templates/sublink/uri and sublink/vmess)
++// must convert through ray2sing into an outbound/endpoint that sing-box accepts, i.e. that does
++// not end up as an hinvalid placeholder.
++
++import (
++	"crypto/ed25519"
++	"encoding/base64"
++	"encoding/json"
++	"encoding/pem"
++	"net/url"
++	"strings"
++	"testing"
++
++	"github.com/hiddify/ray2sing/ray2sing"
++	box "github.com/sagernet/sing-box"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/experimental/libbox"
++	"github.com/sagernet/sing-box/option"
++	"golang.org/x/crypto/ssh"
++)
++
++const (
++	pUUID   = "8bb28661-a350-4360-b47b-bc55dd0b57d6"
++	pServer = "1.2.3.4"
++	pDomain = "a.example.com"
++	pPath   = "Zx9kPath"
++	pPBK    = "yanlaRXp_Qaive33liPQzYJbIsh5rFZmJ8Bd-Iy_wjM"
++	pSID    = "1bf7"
++	pPCS    = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
++)
++
++type panelCase struct{ name, link string }
++
++func qs(pairs ...string) string {
++	v := url.Values{}
++	for i := 0; i+1 < len(pairs); i += 2 {
++		v.Add(pairs[i], pairs[i+1])
++	}
++	return v.Encode()
++}
++
++func key32(b byte) string {
++	k := make([]byte, 32)
++	for i := range k {
++		k[i] = b + byte(i)
++	}
++	return base64.StdEncoding.EncodeToString(k)
++}
++
++// security variants from sublink/uri/security/tls_http.j2
++func panelSecurities() map[string][]string {
++	return map[string][]string{
++		"none":     {"security", "none"},
++		"tls":      {"security", "tls", "fp", "chrome", "sni", pDomain, "alpn", "h2,http/1.1"},
++		"tls-h3":   {"security", "tls", "fp", "chrome", "sni", pDomain, "alpn", "h3"},
++		"insecure": {"security", "tls", "fp", "chrome", "sni", pDomain, "alpn", "h2,http/1.1", "allowInsecure", "true", "insecure", "true", "pcs", pPCS},
++		"fragment": {"security", "tls", "fp", "chrome", "sni", pDomain, "alpn", "http/1.1", "fragment", "10-100,1-10,tlshello"},
++		"reality":  {"security", "reality", "fp", "chrome", "sni", "www.google.com", "pbk", pPBK, "sid", pSID},
++		// "unsafe" (Xray): no uTLS, standard Go TLS ClientHello
++		"tls-unsafe-fp": {"security", "tls", "fp", "unsafe", "sni", pDomain, "alpn", "h2,http/1.1"},
++	}
++}
++
++// transport variants from sublink/uri/transport/*.j2
++func panelTransports() map[string][]string {
++	downloadSettings := `{"downloadSettings":{"address":"dl.example.com","port":443,"network":"xhttp","security":"tls","tlsSettings":{"serverName":"dl.example.com","fingerprint":"chrome","alpn":["h2","http/1.1"],"pinnedPeerCertSha256":"` + pPCS + `"},"xhttpSettings":{"path":"/dl` + pPath + `","host":"` + pDomain + `","mode":"auto","headers":{"User-Agent":"Mozilla/5.0"}}},"headers":{"User-Agent":"Mozilla/5.0"}}`
++	return map[string][]string{
++		"tcp":         {"type", "tcp", "headerType", "none"},
++		"http":        {"type", "tcp", "path", "/" + pPath, "host", pDomain, "headerType", "http"},
++		"ws":          {"type", "ws", "path", "/" + pPath, "host", pDomain},
++		"httpupgrade": {"type", "httpupgrade", "path", "/" + pPath, "host", pDomain},
++		"grpc":        {"type", "grpc", "serviceName", pPath, "mode", "multigun", "authority", pDomain},
++		"xhttp":       {"type", "xhttp", "mode", "auto", "path", "/" + pPath, "host", pDomain},
++		"xhttp-extra": {"type", "xhttp", "mode", "auto", "path", "/" + pPath, "host", pDomain, "extra", downloadSettings},
++	}
++}
++
++func panelVmess(name string, fields map[string]any) panelCase {
++	data := map[string]any{
++		"v": "2", "add": pServer, "port": 443, "id": pUUID, "aid": 0, "scy": "auto",
++		"net": "tcp", "type": "none", "host": pDomain, "alpn": "h2,http/1.1", "path": "/" + pPath,
++		"sni": pDomain, "fp": "chrome", "ps": name,
++	}
++	for k, v := range fields {
++		data[k] = v
++	}
++	b, _ := json.Marshal(data)
++	return panelCase{name, "vmess://" + base64.StdEncoding.EncodeToString(b)}
++}
++
++func panelCases(t *testing.T) []panelCase {
++	var cases []panelCase
++	for secName, sec := range panelSecurities() {
++		for trName, tr := range panelTransports() {
++			if secName == "reality" && (trName == "ws" || trName == "httpupgrade" || trName == "http") {
++				continue // panel does not combine reality with these transports
++			}
++			params := append(append([]string{"hiddify", "1"}, sec...), tr...)
++			name := secName + "-" + trName
++			vlessParams := append(append([]string{}, params...), "encryption", "none")
++			if secName == "reality" && trName == "tcp" {
++				vlessParams = append(vlessParams, "flow", "xtls-rprx-vision")
++			}
++			cases = append(cases,
++				panelCase{"vless " + name, "vless://" + pUUID + "@" + pServer + ":443/?" + qs(vlessParams...) + "#vless%20" + name},
++				panelCase{"trojan " + name, "trojan://" + pUUID + "@" + pServer + ":443/?" + qs(params...) + "#trojan%20" + name},
++			)
++		}
++	}
++
++	// vmess (sublink/vmess)
++	tlsFields := map[string]any{"tls": "tls"}
++	cases = append(cases,
++		panelVmess("vmess tcp", map[string]any{"net": "tcp", "type": "none"}),
++		panelVmess("vmess http", map[string]any{"net": "tcp", "type": "http"}),
++		panelVmess("vmess ws tls", map[string]any{"net": "ws", "type": "none", "tls": "tls"}),
++		panelVmess("vmess httpupgrade tls", map[string]any{"net": "httpupgrade", "type": "none", "tls": "tls"}),
++		panelVmess("vmess grpc tls", map[string]any{"net": "grpc", "type": "gun", "path": pPath, "tls": "tls"}),
++		panelVmess("vmess xhttp tls", map[string]any{"net": "xhttp", "type": "auto", "tls": "tls"}),
++		panelVmess("vmess xhttp tls h3", map[string]any{"net": "xhttp", "type": "auto", "tls": "tls", "alpn": "h3"}),
++		panelVmess("vmess xhttp extra", map[string]any{"net": "xhttp", "type": "auto", "tls": "tls", "extra": `{"downloadSettings":{"address":"dl.example.com","port":443,"network":"xhttp","security":"tls","tlsSettings":{"serverName":"dl.example.com"},"xhttpSettings":{"path":"/p","host":"a.example.com","mode":"auto"}}}`}),
++		panelVmess("vmess tls pcs", map[string]any{"net": "ws", "type": "none", "tls": "tls", "pcs": pPCS}),
++		panelVmess("vmess tls insecure", map[string]any{"net": "ws", "type": "none", "tls": "tls", "allowInsecure": true, "insecure": true}),
++		panelVmess("vmess reality", map[string]any{"net": "tcp", "type": "none", "tls": "reality", "pbk": pPBK, "sid": pSID, "sni": "www.google.com"}),
++	)
++	_ = tlsFields
++
++	// ss (sublink/uri/ss.j2): userinfo = b64(method:b64(secret32):b64(uuidhex32))
++	ssPass := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("a", 32))) + ":" + base64.StdEncoding.EncodeToString([]byte(strings.Repeat("b", 32)))
++	ssUser := base64.StdEncoding.EncodeToString([]byte("2022-blake3-aes-256-gcm:" + ssPass))
++	cases = append(cases,
++		panelCase{"ss 2022", "ss://" + ssUser + "@" + pServer + ":443/?" + qs("uot", "true", "hiddify", "1") + "#ss"},
++		panelCase{"ss v2ray-plugin", "ss://" + ssUser + "@" + pServer + ":443/?" + qs("uot", "true", "hiddify", "1", "plugin", "v2ray-plugin;mode=websocket;path="+pPath+";host="+pDomain+";tls") + "#ss-v2ray"},
++		panelCase{"ss obfs faketls", "ss://" + ssUser + "@" + pServer + ":443/?" + qs("uot", "true", "hiddify", "1", "plugin", "obfs-local;obfs=tls;obfs-host=www.bing.com") + "#ss-faketls"},
++	)
++
++	// ssh (sublink/uri/ssh.j2)
++	pub, priv, _ := ed25519.GenerateKey(nil)
++	privPEM, err := ssh.MarshalPrivateKey(priv, "")
++	if err != nil {
++		t.Fatal(err)
++	}
++	hostPub, _ := ssh.NewPublicKey(pub)
++	hostKey := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hostPub)))
++	pk := string(pem.EncodeToMemory(privPEM))
++	cases = append(cases, panelCase{"ssh", "ssh://" + pUUID + ":pass@" + pServer + ":2222/?" + qs("pk", pk, "private_key", pk, "hk", hostKey+","+hostKey) + "#ssh"})
++
++	wgPeer := key32(1)
++	cases = append(cases,
++		panelCase{"anytls", "anytls://" + pUUID + "@" + pServer + ":443/?" + qs("sni", pDomain, "insecure", "0") + "#anytls"},
++		panelCase{"anytls insecure", "anytls://" + pUUID + "@" + pServer + ":443/?" + qs("sni", pDomain, "insecure", "1") + "#anytls-insecure"},
++		panelCase{"hysteria", "hysteria://" + pServer + ":443/?" + qs("auth", pUUID, "protocol", "udp", "alpn", "h3", "upmbps", "100", "downmbps", "500", "sni", pDomain, "peer", pDomain, "insecure", "1", "obfs", pPath) + "#hy"},
++		panelCase{"hysteria port range", "hysteria://" + pServer + ":20000-30000/?" + qs("auth", pUUID, "protocol", "udp", "alpn", "h3", "upmbps", "100", "downmbps", "500", "sni", pDomain) + "#hy-range"},
++		panelCase{"hy2", "hy2://" + pUUID + "@" + pServer + ":443/?" + qs("sni", pDomain, "insecure", "1", "obfs", "salamander", "obfs-password", pPath) + "#hy2"},
++		panelCase{"hy2 no obfs", "hy2://" + pUUID + "@" + pServer + ":443/?" + qs("sni", pDomain, "insecure", "", "obfs", "", "obfs-password", "") + "#hy2-plain"},
++		panelCase{"hy2 port range", "hy2://" + pUUID + "@" + pServer + ":20000-30000,40000-40010/?" + qs("sni", pDomain) + "#hy2-range"},
++		panelCase{"mierus tcp+udp", "mierus://" + pUUID + ":h@" + pServer + "/?" + qs("profile", "default", "mtu", "1400", "multiplexing", "MULTIPLEXING_HIGH", "handshake-mode", "HANDSHAKE_NO_WAIT", "port", "45043", "protocol", "TCP", "port", "13528", "protocol", "UDP") + "#mieru"},
++		panelCase{"mierus ranges", "mierus://" + pUUID + ":h@" + pServer + "/?" + qs("profile", "default", "mtu", "1400", "multiplexing", "MULTIPLEXING_LOW", "handshake-mode", "HANDSHAKE_STANDARD", "port", "20000-20010", "protocol", "TCP") + "#mieru-range"},
++		panelCase{"naive", "naive://" + pUUID + ":" + pPath + "@" + pServer + ":443/?" + qs("padding", "true", "extra-headers", "X-API-Key:"+pPath, "host", pDomain, "sni", pDomain) + "#naive"},
++		panelCase{"naive+https", "naive+https://" + pUUID + ":" + pPath + "@" + pServer + ":443/?" + qs("padding", "true", "extra-headers", "X-API-Key:"+pPath, "host", pDomain, "sni", pDomain) + "#naive-https"},
++		panelCase{"naive+quic", "naive+quic://" + pUUID + ":" + pPath + "@" + pServer + ":443/?" + qs("padding", "true", "extra-headers", "X-API-Key:"+pPath, "host", pDomain, "sni", pDomain) + "#naive-quic"},
++		panelCase{"snell", "snell://" + pPath + "@" + pServer + ":443/?" + qs("version", "4") + "#snell"},
++		panelCase{"socks", "socks://" + pUUID + ":h@" + pServer + ":1080#socks"},
++		panelCase{"tuic", "tuic://" + pUUID + ":" + pUUID + "@" + pServer + ":443/?" + qs("alpn", "h3", "congestion_control", "cubic", "udp_relay_mode", "native", "sni", pDomain, "allow_insecure", "1") + "#tuic"},
++		panelCase{"wg", "wg://" + pServer + ":51820/?" + qs("pk", key32(9), "local_address", "10.90.0.12/32", "peer_pk", wgPeer, "pre_shared_key", key32(5), "mtu", "1380", "reserved", "0,0,0", "ifp", "5-10") + "#wg"},
++		panelCase{"wg no ifp", "wg://" + pServer + ":51820/?" + qs("pk", key32(9), "local_address", "10.90.0.12/32", "peer_pk", wgPeer, "pre_shared_key", key32(5), "mtu", "1380", "reserved", "0,0,0", "ifp", "") + "#wg-plain"},
++	)
++	return cases
++}
++
++func panelCheck(t *testing.T, link string) string {
++	ctx := libbox.BaseContext(nil)
++	options, err := ray2sing.Ray2SingboxOptions(ctx, link, false)
++	if err != nil {
++		return "ray2sing: " + err.Error()
++	}
++	if len(options.Outbounds)+len(options.Endpoints) == 0 {
++		return "ray2sing: no outbound produced"
++	}
++	// round trip like a saved profile, so option validation (e.g. transport checks) runs
++	content, err := options.MarshalJSONContext(ctx)
++	if err != nil {
++		return "marshal: " + err.Error()
++	}
++	var reparsed option.Options
++	if err := reparsed.UnmarshalJSONContext(ctx, content); err != nil {
++		return "unmarshal: " + err.Error()
++	}
++	for _, out := range reparsed.Outbounds {
++		if inv, ok := out.Options.(*option.HInvalidOptions); ok {
++			return "option parse (" + inv.OriginalType + "): " + inv.Err.Error()
++		}
++	}
++	for _, ep := range reparsed.Endpoints {
++		if inv, ok := ep.Options.(*option.HInvalidOptions); ok {
++			return "endpoint parse (" + inv.OriginalType + "): " + inv.Err.Error()
++		}
++	}
++	instance, err := box.New(box.Options{Context: ctx, Options: reparsed})
++	if err != nil {
++		return "box: " + err.Error()
++	}
++	defer instance.Close()
++	for _, out := range instance.Outbound().Outbounds() {
++		if out.Type() == C.TypeHInvalidConfig {
++			return "outbound init [" + out.Tag() + "] invalid"
++		}
++	}
++	for _, ep := range instance.Endpoint().Endpoints() {
++		if ep.Type() == C.TypeHInvalidConfig {
++			return "endpoint init [" + ep.Tag() + "] invalid"
++		}
++	}
++	return ""
++}
++
++func TestPanelURIsConvert(t *testing.T) {
++	for _, c := range panelCases(t) {
++		t.Run(c.name, func(t *testing.T) {
++			if strings.HasPrefix(c.name, "naive") && !testNaiveOutboundIncluded {
++				t.Skip("Naive runtime validation requires -tags with_naive_outbound and compatible Cronet; Android builds enable it")
++			}
++			if problem := panelCheck(t, c.link); problem != "" {
++				t.Errorf("%s\n  link: %.300s", problem, c.link)
++			}
++		})
++	}
++}
++
++// fields that must survive the conversion (not just be accepted)
++func TestPanelURIFields(t *testing.T) {
++	pinB64 := `"certificate_sha256":"47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="`
++	expect := map[string][]string{
++		"vless insecure-grpc":   {pinB64, `"insecure":true`},
++		"vmess tls pcs":         {pinB64},
++		"vless fragment-ws":     {`"tls_fragment":{"enabled":true`, `"size":"10-100"`, `"sleep":"1-10"`},
++		"trojan fragment-tcp":   {`"tls_fragment":{"enabled":true`, `"size":"10-100"`, `"sleep":"1-10"`},
++		"vless reality-tcp":     {`"flow":"xtls-rprx-vision"`, `"public_key":"` + pPBK + `"`, `"short_id":"` + pSID + `"`},
++		"vless tls-xhttp-extra": {`"download":{"host":"` + pDomain + `","path":"/dl` + pPath + `"`, `"server":"dl.example.com"`, pinB64, `"User-Agent":"Mozilla/5.0"`},
++		"tuic":                  {`"alpn":"h3"`, `"congestion_control":"cubic"`, `"udp_relay_mode":"native"`, `"insecure":true`},
++		"hysteria":              {`"obfs":"` + pPath + `"`, `"server_name":"` + pDomain + `"`, `"up_mbps":100`, `"down_mbps":500`},
++		"hysteria port range":   {`"server_ports":["20000:30000"]`},
++		"hy2":                   {`"type":"salamander"`, `"password":"` + pPath + `"`, `"insecure":true`},
++		"hy2 port range":        {`"server_ports":["20000:30000","40000:40010"]`},
++		"naive+quic":            {`"quic":true`, `"X-API-Key":"` + pPath + `"`},
++		"naive+https":           {`"X-API-Key":"` + pPath + `"`, `"server_name":"` + pDomain + `"`},
++		"ss v2ray-plugin":       {`"plugin":"v2ray-plugin"`, `"plugin_opts":"mode=websocket;path=` + pPath + `;host=` + pDomain + `;tls"`, `"udp_over_tcp":true`},
++		"ss obfs faketls":       {`"plugin":"obfs-local"`, `"plugin_opts":"obfs=tls;obfs-host=www.bing.com"`},
++		"anytls insecure":       {`"type":"anytls"`, `"insecure":true`, `"password":"` + pUUID + `"`},
++		"snell":                 {`"type":"snell"`, `"version":4`, `"psk":"` + pPath + `"`},
++		"wg":                    {`"public_key":"` + key32(1) + `"`, `"pre_shared_key":"` + key32(5) + `"`, `"count":"5-10"`},
++		"mierus tcp+udp":        {`{"protocol":"TCP","port":45043}`, `{"protocol":"UDP","port":13528}`, `"multiplexing":"MULTIPLEXING_HIGH"`},
++		"socks":                 {`"type":"socks"`, `"username":"` + pUUID + `"`, `"password":"h"`},
++	}
++	ctx := libbox.BaseContext(nil)
++	found := map[string]bool{}
++	for _, c := range panelCases(t) {
++		wants, ok := expect[c.name]
++		if !ok {
++			continue
++		}
++		found[c.name] = true
++		options, err := ray2sing.Ray2SingboxOptions(ctx, c.link, false)
++		if err != nil {
++			t.Errorf("%s: %v", c.name, err)
++			continue
++		}
++		content, _ := options.MarshalJSONContext(ctx)
++		compact := strings.Join(strings.Fields(string(content)), "")
++		for _, want := range wants {
++			if !strings.Contains(compact, want) {
++				t.Errorf("%s: missing %s\n  got: %.700s", c.name, want, compact)
++			}
++		}
++	}
++	for name := range expect {
++		if !found[name] {
++			t.Errorf("no panel case named %q", name)
++		}
++	}
++}
+diff --git a/v2/config/paneluri/additional.go b/v2/config/paneluri/additional.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..196458eeb8d02a17d66f8fcbca25dda9f96542e8
+--- /dev/null
++++ b/v2/config/paneluri/additional.go
+@@ -0,0 +1,257 @@
++package paneluri
++
++import (
++	"bytes"
++	"compress/flate"
++	"encoding/hex"
++	"encoding/json"
++	"errors"
++	"io"
++	"net"
++	"net/url"
++	"strconv"
++	"strings"
++)
++
++const maxAdditionalPayload = 64 * 1024
++
++func shareJSON(encoded string, compressed bool, value any) error {
++	raw, e := DecodeBase64(encoded)
++	if e != nil {
++		return e
++	}
++	if len(raw) > maxAdditionalPayload {
++		return errors.New("share payload exceeds 64 KiB")
++	}
++	if compressed {
++		r := flate.NewReader(bytes.NewReader(raw))
++		defer r.Close()
++		raw, e = io.ReadAll(io.LimitReader(r, maxAdditionalPayload+1))
++		if e != nil {
++			return errors.New("invalid compressed share payload")
++		}
++		if len(raw) > maxAdditionalPayload {
++			return errors.New("decompressed share exceeds 64 KiB")
++		}
++	}
++	if json.Unmarshal(raw, value) != nil {
++		return errors.New("invalid share JSON")
++	}
++	return nil
++}
++func validHostPort(host string, port int) bool {
++	_, _, e := address(net.JoinHostPort(host, strconv.Itoa(port)))
++	return e == nil && !strings.ContainsAny(host, "\r\n\x00 /?#@")
++}
++func sudokuLink(link string) (Result, error) {
++	var p struct {
++		Host     string   `json:"h"`
++		Port     int      `json:"p"`
++		Key      string   `json:"k"`
++		ASCII    string   `json:"a"`
++		AEAD     string   `json:"e"`
++		Packed   bool     `json:"x"`
++		Table    string   `json:"t"`
++		Tables   []string `json:"ts"`
++		Disable  bool     `json:"hd"`
++		Mode     string   `json:"hm"`
++		TLS      bool     `json:"ht"`
++		HTTPHost string   `json:"hh"`
++		Path     string   `json:"hy"`
++		Mux      string   `json:"hx"`
++	}
++	if !strings.HasPrefix(link, "sudoku://") {
++		return Result{}, errors.New("invalid Sudoku link")
++	}
++	if e := shareJSON(strings.TrimPrefix(link, "sudoku://"), false, &p); e != nil {
++		return Result{}, e
++	}
++	if !validHostPort(p.Host, p.Port) || p.Key == "" {
++		return Result{}, errors.New("Sudoku endpoint and key are required")
++	}
++	if p.ASCII == "" {
++		p.ASCII = "entropy"
++	}
++	switch p.ASCII {
++	case "ascii", "entropy", "prefer_ascii", "prefer_entropy", "up_ascii_down_entropy", "up_entropy_down_ascii":
++	default:
++		return Result{}, errors.New("invalid Sudoku appearance mode")
++	}
++	if p.AEAD == "" {
++		p.AEAD = "none"
++	}
++	switch p.AEAD {
++	case "none", "chacha20-poly1305", "aes-128-gcm":
++	default:
++		return Result{}, errors.New("unsupported Sudoku AEAD")
++	}
++	switch p.Mode {
++	case "", "legacy", "stream", "poll", "auto", "ws":
++	default:
++		return Result{}, errors.New("invalid Sudoku HTTPMask mode")
++	}
++	switch p.Mux {
++	case "", "off", "auto", "on":
++	default:
++		return Result{}, errors.New("invalid Sudoku multiplex mode")
++	}
++	if len(p.Tables) == 0 && p.Table != "" {
++		p.Tables = []string{p.Table}
++	}
++	out := map[string]any{"type": "sudoku", "tag": "Sudoku", "server": p.Host, "server_port": p.Port, "key": p.Key, "ascii": p.ASCII, "aead": p.AEAD, "enable_pure_downlink": !p.Packed, "padding_min": 5, "padding_max": 15, "httpmask": map[string]any{"disable": p.Disable, "mode": p.Mode, "tls": p.TLS, "host": p.HTTPHost, "path_root": p.Path, "multiplex": p.Mux}}
++	if len(p.Tables) > 0 {
++		out["custom_tables"] = p.Tables
++	}
++	return Result{Outbounds: []map[string]any{out}}, nil
++}
++func openFluxLink(link string) (Result, error) {
++	var p struct {
++		Name       string `json:"name"`
++		Secret     string `json:"secret"`
++		Context    string `json:"context"`
++		Codec      string `json:"codec"`
++		Negotiate  bool   `json:"negotiate"`
++		Transports []struct {
++			Type     string `json:"type"`
++			URL      string `json:"url"`
++			Dial     string `json:"dial"`
++			Priority int    `json:"priority"`
++		} `json:"transports"`
++	}
++	if !strings.HasPrefix(link, "openflux://v1/") {
++		return Result{}, errors.New("unsupported OpenFlux share version")
++	}
++	if e := shareJSON(strings.TrimPrefix(link, "openflux://v1/"), true, &p); e != nil {
++		return Result{}, e
++	}
++	if len([]rune(p.Secret)) < 32 || len(p.Transports) == 0 || len(p.Transports) > 16 {
++		return Result{}, errors.New("invalid OpenFlux secret or transport count")
++	}
++	if p.Codec == "" {
++		p.Codec = "batched"
++	}
++	if p.Codec != "batched" {
++		return Result{}, errors.New("unsupported OpenFlux codec")
++	}
++	seen := map[string]bool{}
++	transports := []map[string]any{}
++	for _, t := range p.Transports {
++		if seen[t.Type] || t.Priority < 0 || t.Priority > 1000 {
++			return Result{}, errors.New("duplicate OpenFlux carrier or invalid priority")
++		}
++		seen[t.Type] = true
++		v := map[string]any{"type": t.Type, "priority": t.Priority}
++		switch t.Type {
++		case "direct":
++			if _, _, e := address(t.Dial); e != nil {
++				return Result{}, e
++			}
++			v["dial"] = t.Dial
++		case "yandex", "vyandex", "boards", "mailru":
++			u, e := url.Parse(t.URL)
++			if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
++				return Result{}, errors.New("invalid OpenFlux channel URL")
++			}
++			v["url"] = t.URL
++		default:
++			return Result{}, errors.New("unsupported OpenFlux carrier")
++		}
++		transports = append(transports, v)
++	}
++	if p.Name == "" {
++		p.Name = "OpenFlux"
++	}
++	return Result{Outbounds: []map[string]any{{"type": "openflux", "tag": p.Name, "secret": p.Secret, "context": p.Context, "codec": p.Codec, "negotiate": p.Negotiate, "transports": transports}}}, nil
++}
++func fptnLink(link string) (Result, error) {
++	var p struct {
++		Version  int          `json:"version"`
++		Name     string       `json:"service_name"`
++		Username string       `json:"username"`
++		Password string       `json:"password"`
++		Servers  []fptnServer `json:"servers"`
++		Censored []fptnServer `json:"censored_zone_servers"`
++	}
++	if e := shareJSON(strings.TrimPrefix(link, "fptn:"), false, &p); e != nil {
++		return Result{}, e
++	}
++	if p.Version != 1 || p.Username == "" || p.Password == "" {
++		return Result{}, errors.New("invalid FPTN version or credentials")
++	}
++	servers := append(p.Servers, p.Censored...)
++	if len(servers) == 0 || len(servers) > 64 {
++		return Result{}, errors.New("invalid FPTN server count")
++	}
++	r := Result{}
++	seen := map[string]bool{}
++	for _, s := range servers {
++		pin, e := hex.DecodeString(s.Fingerprint)
++		if !validHostPort(s.Host, s.Port) || e != nil || len(pin) != 16 {
++			return Result{}, errors.New("invalid FPTN endpoint or certificate pin")
++		}
++		id := net.JoinHostPort(s.Host, strconv.Itoa(s.Port)) + strings.ToLower(s.Fingerprint)
++		if seen[id] {
++			continue
++		}
++		seen[id] = true
++		name := s.Name
++		if name == "" {
++			name = p.Name
++		}
++		if name == "" {
++			name = "FPTN"
++		}
++		r.Outbounds = append(r.Outbounds, map[string]any{"type": "fptn", "tag": name, "server": s.Host, "server_port": s.Port, "username": p.Username, "password": p.Password, "md5_fingerprint": strings.ToLower(s.Fingerprint), "bypass": "obfuscation", "mtu": 1500})
++	}
++	return r, nil
++}
++
++type fptnServer struct {
++	Name        string `json:"name"`
++	Host        string `json:"host"`
++	Port        int    `json:"port"`
++	Fingerprint string `json:"md5_fingerprint"`
++}
++
++// The panel does not export PingTunnel share links; this URI is the client's
++// interchange format. ICMP has no transport port.
++func pingTunnelLink(link string) (Result, error) {
++	u, e := url.Parse(link)
++	if e != nil || u.Hostname() == "" || u.Port() != "" || u.Path != "" && u.Path != "/" {
++		return Result{}, errors.New("invalid PingTunnel URI")
++	}
++	host := u.Hostname()
++	if !validHostPort(host, 1) {
++		return Result{}, errors.New("invalid PingTunnel host")
++	}
++	key := u.Query().Get("key")
++	if key == "" && u.User != nil {
++		key = u.User.Username()
++	}
++	if key == "" {
++		key = "0"
++	}
++	n, e := strconv.ParseInt(key, 10, 32)
++	if e != nil || n < 0 {
++		return Result{}, errors.New("invalid PingTunnel key")
++	}
++	name := u.Fragment
++	if name == "" {
++		name = "PingTunnel"
++	}
++	out := map[string]any{"type": "pingtunnel", "tag": name, "server": host, "key": n}
++	enc := u.Query().Get("encrypt")
++	if enc != "" {
++		switch enc {
++		case "none", "aes128", "aes256", "chacha20", "chacha20-poly1305":
++		default:
++			return Result{}, errors.New("unsupported PingTunnel encryption")
++		}
++		out["encryption"] = enc
++		out["encryption_key"] = u.Query().Get("encrypt_key")
++		if enc != "none" && out["encryption_key"] == "" {
++			return Result{}, errors.New("PingTunnel encryption key is required")
++		}
++	}
++	return Result{Outbounds: []map[string]any{out}}, nil
++}
+diff --git a/v2/config/paneluri/additional_test.go b/v2/config/paneluri/additional_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..c97ea67bb6aebc4618a82899dae10b7b7c1007f9
+--- /dev/null
++++ b/v2/config/paneluri/additional_test.go
+@@ -0,0 +1,64 @@
++package paneluri
++
++import (
++	"bytes"
++	"compress/flate"
++	"encoding/base64"
++	"encoding/json"
++	"strings"
++	"testing"
++)
++
++func encodeAdditional(v any, compress bool) string {
++	b, _ := json.Marshal(v)
++	if compress {
++		var buf bytes.Buffer
++		w, _ := flate.NewWriter(&buf, flate.BestSpeed)
++		w.Write(b)
++		w.Close()
++		b = buf.Bytes()
++	}
++	return base64.RawURLEncoding.EncodeToString(b)
++}
++func TestAdditionalPanelShares(t *testing.T) {
++	sudoku := "sudoku://" + encodeAdditional(map[string]any{"h": "server.example", "p": 443, "k": "key", "a": "ascii", "e": "chacha20-poly1305", "x": true, "hm": "ws", "ht": true, "hh": "cdn.example", "hx": "on", "hy": "mask"}, false)
++	flux := "openflux://v1/" + encodeAdditional(map[string]any{"name": "node", "secret": strings.Repeat("x", 32), "negotiate": true, "codec": "batched", "context": "session", "transports": []map[string]any{{"type": "direct", "dial": "server.example:8443", "priority": 2}, {"type": "boards", "url": "https://boards.yandex.ru/channel", "priority": 1}}}, true)
++	fptn := "fptn:" + encodeAdditional(map[string]any{"version": 1, "username": "user", "password": "password", "servers": []map[string]any{{"name": "normal", "host": "server.example", "port": 443, "md5_fingerprint": strings.Repeat("01", 16)}}, "censored_zone_servers": []map[string]any{{"name": "alternate", "host": "alternate.example", "port": 8443, "md5_fingerprint": strings.Repeat("ab", 16)}}}, false)
++	for _, test := range []struct {
++		link, kind string
++		count      int
++	}{{sudoku, "sudoku", 1}, {flux, "openflux", 1}, {fptn, "fptn", 2}, {"pingtunnel://server.example?key=12345&encrypt=chacha20&encrypt_key=secret", "pingtunnel", 1}} {
++		r, e := Parse(test.link)
++		if e != nil {
++			t.Fatal(e)
++		}
++		if len(r.Outbounds) != test.count || r.Outbounds[0]["type"] != test.kind {
++			t.Fatalf("unexpected result: %s", test.kind)
++		}
++	}
++	r, e := Parse(sudoku)
++	if e != nil {
++		t.Fatal(e)
++	}
++	if r.Outbounds[0]["enable_pure_downlink"] != false || r.Outbounds[0]["httpmask"].(map[string]any)["multiplex"] != "on" {
++		t.Fatal("Sudoku options were lost")
++	}
++}
++func TestAdditionalMalformedShares(t *testing.T) {
++	for _, link := range []string{"sudoku://" + encodeAdditional(map[string]any{"h": "server.example", "p": 65536, "k": "private-secret"}, false), "fptn:" + encodeAdditional(map[string]any{"version": 1, "username": "private-secret", "password": "password", "servers": []map[string]any{{"host": "s.example", "port": 443, "md5_fingerprint": "invalid"}}}, false), "openflux://v2/payload", "pingtunnel://server.example:443?key=12", "pingtunnel://server.example?key=-1", "pingtunnel://server.example?encrypt=chacha20"} {
++		_, e := Parse(link)
++		if e == nil {
++			t.Fatal("malformed share accepted")
++		}
++		if strings.Contains(e.Error(), "private-secret") {
++			t.Fatal("credentials leaked in error")
++		}
++	}
++	var buf bytes.Buffer
++	w, _ := flate.NewWriter(&buf, flate.BestCompression)
++	w.Write(bytes.Repeat([]byte("x"), maxAdditionalPayload+1))
++	w.Close()
++	if _, e := Parse("openflux://v1/" + base64.RawURLEncoding.EncodeToString(buf.Bytes())); e == nil {
++		t.Fatal("compressed bomb accepted")
++	}
++}
+diff --git a/v2/config/paneluri/mieru.go b/v2/config/paneluri/mieru.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..6170b4c5e6b71fad1871d0a5a7a40fa941c44e25
+--- /dev/null
++++ b/v2/config/paneluri/mieru.go
+@@ -0,0 +1,173 @@
++package paneluri
++
++import (
++	"errors"
++	"net"
++	"net/url"
++	"strconv"
++	"strings"
++
++	pb "github.com/enfein/mieru/v3/pkg/appctl/appctlpb"
++	"google.golang.org/protobuf/proto"
++)
++
++func mieru(link string) (Result, error) {
++	if strings.HasPrefix(link, "mierus://") || strings.Contains(link, "@") {
++		return mieruSimple(link)
++	}
++	data, err := DecodeBase64(strings.TrimPrefix(link, "mieru://"))
++	if err != nil {
++		return Result{}, err
++	}
++	var cfg pb.ClientConfig
++	if proto.Unmarshal(data, &cfg) != nil {
++		return Result{}, errors.New("invalid Mieru protobuf configuration")
++	}
++	var profile *pb.ClientProfile
++	for _, p := range cfg.Profiles {
++		if p.GetProfileName() == cfg.GetActiveProfile() {
++			profile = p
++			break
++		}
++	}
++	if profile == nil || profile.User == nil || profile.User.GetName() == "" || profile.User.GetPassword() == "" {
++		return Result{}, errors.New("Mieru active profile or credentials are missing")
++	}
++	result := Result{}
++	for i, server := range profile.Servers {
++		host := server.GetDomainName()
++		if host == "" {
++			host = server.GetIpAddress()
++		}
++		if host == "" {
++			return Result{}, errors.New("Mieru server is missing")
++		}
++		bindings := make([]map[string]any, 0, len(server.PortBindings))
++		for _, binding := range server.PortBindings {
++			entry, err := mieruBinding(binding.GetProtocol().String(), binding.GetPort(), binding.GetPortRange())
++			if err != nil {
++				return Result{}, err
++			}
++			bindings = append(bindings, entry)
++		}
++		if len(bindings) == 0 {
++			return Result{}, errors.New("Mieru port bindings are missing")
++		}
++		out := map[string]any{"type": "mieru", "tag": profile.GetProfileName() + "-" + strconv.Itoa(i+1), "server": host,
++			"username": profile.User.GetName(), "password": profile.User.GetPassword(), "portBindings": bindings,
++			"handshake_mode": profile.GetHandshakeMode().String(), "multiplexing": profile.GetMultiplexing().GetLevel().String()}
++		if mtu := profile.GetMtu(); mtu != 0 {
++			if mtu < 1280 || mtu > 1500 {
++				return Result{}, errors.New("invalid Mieru MTU")
++			}
++			out["mtu"] = mtu
++		}
++		result.Outbounds = append(result.Outbounds, out)
++	}
++	if len(result.Outbounds) == 0 {
++		return Result{}, errors.New("Mieru servers are missing")
++	}
++	return result, nil
++}
++
++func mieruSimple(link string) (Result, error) {
++	u, err := url.Parse(link)
++	if err != nil || u.Hostname() == "" || u.User == nil {
++		return Result{}, errors.New("invalid Mieru profile URL")
++	}
++	password, _ := u.User.Password()
++	if u.User.Username() == "" || password == "" {
++		return Result{}, errors.New("Mieru credentials are missing")
++	}
++	q := u.Query()
++	ports, protocols := q["port"], q["protocol"]
++	if len(ports) == 1 {
++		ports = strings.Split(ports[0], ",")
++	}
++	if len(protocols) == 1 {
++		protocols = strings.Split(protocols[0], ",")
++	}
++	if port := u.Port(); port != "" && len(protocols) == len(ports)+1 {
++		ports = append([]string{port}, ports...)
++	}
++	if len(ports) == 0 || len(ports) != len(protocols) {
++		return Result{}, errors.New("Mieru ports and protocols do not match")
++	}
++	bindings := []map[string]any{}
++	for i, port := range ports {
++		number, portRange := int32(0), ""
++		if strings.Contains(port, "-") {
++			portRange = port
++		} else {
++			n, err := strconv.ParseInt(port, 10, 32)
++			if err != nil {
++				return Result{}, errors.New("invalid Mieru port")
++			}
++			number = int32(n)
++		}
++		entry, err := mieruBinding(protocols[i], number, portRange)
++		if err != nil {
++			return Result{}, err
++		}
++		bindings = append(bindings, entry)
++	}
++	name := u.Fragment
++	if name == "" {
++		name = q.Get("profile")
++	}
++	if name == "" {
++		name = "Mieru"
++	}
++	handshake := q.Get("handshake-mode")
++	if handshake == "" {
++		handshake = q.Get("handshake_mode")
++	}
++	if handshake == "" {
++		handshake = "HANDSHAKE_DEFAULT"
++	}
++	mux := q.Get("multiplexing")
++	if mux == "" {
++		mux = "MULTIPLEXING_DEFAULT"
++	}
++	if _, ok := pb.HandshakeMode_value[handshake]; !ok {
++		return Result{}, errors.New("invalid Mieru handshake mode")
++	}
++	if _, ok := pb.MultiplexingLevel_value[mux]; !ok {
++		return Result{}, errors.New("invalid Mieru multiplexing")
++	}
++	out := map[string]any{"type": "mieru", "tag": name, "server": strings.Trim(u.Hostname(), "[]"), "username": u.User.Username(), "password": password,
++		"portBindings": bindings, "handshake_mode": handshake, "multiplexing": mux}
++	if value := q.Get("mtu"); value != "" {
++		mtu, err := strconv.Atoi(value)
++		if err != nil || mtu < 1280 || mtu > 1500 {
++			return Result{}, errors.New("invalid Mieru MTU")
++		}
++		out["mtu"] = mtu
++	}
++	if ip := net.ParseIP(u.Hostname()); ip != nil && ip.IsUnspecified() {
++		return Result{}, errors.New("unspecified Mieru server")
++	}
++	return Result{Outbounds: []map[string]any{out}}, nil
++}
++
++func mieruBinding(protocol string, port int32, portRange string) (map[string]any, error) {
++	if protocol != "TCP" && protocol != "UDP" {
++		return nil, errors.New("invalid Mieru transport")
++	}
++	entry := map[string]any{"protocol": protocol}
++	if portRange == "" {
++		if port < 1 || port > 65535 {
++			return nil, errors.New("invalid Mieru port")
++		}
++		entry["port"] = port
++	} else {
++		start, end, ok := strings.Cut(portRange, "-")
++		a, e1 := strconv.Atoi(start)
++		b, e2 := strconv.Atoi(end)
++		if !ok || e1 != nil || e2 != nil || a < 1 || b > 65535 || a > b {
++			return nil, errors.New("invalid Mieru port range")
++		}
++		entry["portRange"] = portRange
++	}
++	return entry, nil
++}
+diff --git a/v2/config/paneluri/olcrtc.go b/v2/config/paneluri/olcrtc.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..7ee00e3696e229b459d574e21f3d835885e51266
+--- /dev/null
++++ b/v2/config/paneluri/olcrtc.go
+@@ -0,0 +1,121 @@
++package paneluri
++
++import (
++	"encoding/hex"
++	"errors"
++	"strconv"
++	"strings"
++)
++
++// olcRTC v1 uses '#' to delimit its 32-byte encryption key and '$' for
++// optional UI metadata. It is NOT a conventional URL: url.Parse loses data.
++func olcRTCLink(link string) (Result, error) {
++	invalid := func(message string) (Result, error) { return Result{}, errors.New("olcrtc: " + message) }
++	if len(link) > 16384 || !strings.HasPrefix(strings.ToLower(link), "olcrtc://") {
++		return invalid("invalid share link")
++	}
++	for _, ch := range link {
++		if ch < 0x20 {
++			return invalid("invalid control character")
++		}
++	}
++	body := link[len("olcrtc://"):]
++	if p := strings.IndexByte(body, '$'); p >= 0 {
++		body = body[:p]
++	}
++	hash := strings.LastIndexByte(body, '#')
++	if hash <= 0 {
++		return invalid("missing encryption key")
++	}
++	key := body[hash+1:]
++	decoded, err := hex.DecodeString(key)
++	if err != nil || len(decoded) != 32 {
++		return invalid("key must be a 64-character hexadecimal value")
++	}
++	route := body[:hash]
++	// The room is a URL/identifier and may legitimately contain '@'.
++	// Only the first '@' terminates the provider/transport header.
++	at := strings.IndexByte(route, '@')
++	if at <= 0 || at == len(route)-1 {
++		return invalid("missing room identifier")
++	}
++	room := route[at+1:]
++	if strings.TrimSpace(room) == "" || len(room) > 2048 {
++		return invalid("room identifier is too long")
++	}
++	header := route[:at]
++	question := strings.IndexByte(header, '?')
++	if question <= 0 || question == len(header)-1 {
++		return invalid("missing provider or transport")
++	}
++	provider := strings.ToLower(header[:question])
++	switch provider {
++	case "jitsi", "telemost", "wbstream":
++	default:
++		return invalid("unsupported provider")
++	}
++	transportSpec := header[question+1:]
++	transport, payload, withParams := strings.Cut(transportSpec, "<")
++	transport = strings.ToLower(transport)
++	allowed := map[string]map[string]string{
++		"datachannel": {},
++		"vp8channel":  {"vp8-fps": "vp8_fps", "vp8-batch": "vp8_batch"},
++		"seichannel":  {"fps": "sei_fps", "batch": "sei_batch", "frag": "sei_fragment", "ack-ms": "sei_ack_timeout_ms"},
++		"videochannel": {
++			"video-w": "video_width", "video-h": "video_height", "video-fps": "video_fps",
++			"video-codec": "video_codec", "video-qr-size": "video_qr_size",
++			"video-qr-recovery": "video_qr_recovery", "video-tile-module": "video_tile_module",
++			"video-tile-rs": "video_tile_rs",
++		},
++	}
++	fields, ok := allowed[transport]
++	if !ok {
++		return invalid("unsupported transport")
++	}
++	if provider == "telemost" && (transport == "datachannel" || transport == "seichannel") {
++		return invalid("transport unavailable for Telemost")
++	}
++	if provider == "wbstream" && transport == "datachannel" {
++		return invalid("WB Stream requires a moderator token for datachannel")
++	}
++	out := map[string]any{
++		"type": "olcrtc", "tag": "olcRTC", "provider": provider,
++		"transport": transport, "room_id": room, "key": strings.ToLower(key),
++	}
++	if _, label, found := strings.Cut(link, "$"); found && strings.TrimSpace(label) != "" {
++		// The optional label is after '$'; never include the key in a tag.
++		if len(label) > 256 {
++			return invalid("label is too long")
++		}
++		out["tag"] = strings.TrimSpace(label)
++	}
++	if withParams {
++		if len(payload) < 2 || payload[len(payload)-1] != '>' || strings.ContainsAny(payload[:len(payload)-1], "<>") {
++			return invalid("invalid transport parameters")
++		}
++		params := payload[:len(payload)-1]
++		for _, pair := range strings.Split(params, "&") {
++			name, value, found := strings.Cut(pair, "=")
++			field, allowed := fields[name]
++			if !found || !allowed || value == "" {
++				return invalid("invalid transport parameter")
++			}
++			if _, duplicated := out[field]; duplicated {
++				return invalid("duplicate transport parameter")
++			}
++			if len(value) > 64 {
++				return invalid("transport parameter is too long")
++			}
++			if name == "video-codec" || name == "video-qr-recovery" {
++				out[field] = value
++			} else {
++				n, e := strconv.Atoi(value)
++				if e != nil || n > 1000000 || n < 0 || (n == 0 && name != "video-qr-size" && name != "video-tile-rs") {
++					return invalid("invalid numeric parameter")
++				}
++				out[field] = n
++			}
++		}
++	}
++	return Result{Outbounds: []map[string]any{out}}, nil
++}
+diff --git a/v2/config/paneluri/olcrtc_test.go b/v2/config/paneluri/olcrtc_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..ccee5f2812d4ffba6b17b15c5118a2026241a65b
+--- /dev/null
++++ b/v2/config/paneluri/olcrtc_test.go
+@@ -0,0 +1,72 @@
++package paneluri
++
++import (
++	"strings"
++	"testing"
++)
++
++func TestOLCRTCShareTransportParameters(t *testing.T) {
++	const key = "d823fa01cb3e0609b67322f7cf984c4ee2e4ce2e294936fc24ef38c9e59f4799"
++	cases := []struct {
++		link, provider, transport, room, tag, field string
++		value                                       any
++	}{
++		{"olcrtc://jitsi?datachannel@https://meet.jit.si/myroom#" + key + "$Jitsi / primary",
++			"jitsi", "datachannel", "https://meet.jit.si/myroom", "Jitsi / primary", "", nil},
++		{"olcrtc://jitsi?datachannel@room#" + key + "$Node #1",
++			"jitsi", "datachannel", "room", "Node #1", "", nil},
++		{"olcrtc://jitsi?datachannel@https://meet.jit.si/room@group#" + key,
++			"jitsi", "datachannel", "https://meet.jit.si/room@group", "olcRTC", "", nil},
++		{"olcrtc://wbstream?vp8channel<vp8-fps=60&vp8-batch=64>@room1#" + key,
++			"wbstream", "vp8channel", "room1", "olcRTC", "vp8_fps", 60},
++		{"olcrtc://wbstream?seichannel<fps=30&batch=64&frag=900&ack-ms=2000>@room1#" + key,
++			"wbstream", "seichannel", "room1", "olcRTC", "sei_fragment", 900},
++		{"olcrtc://telemost?videochannel<video-w=1080&video-h=1080&video-codec=tile>@room1#" + key,
++			"telemost", "videochannel", "room1", "olcRTC", "video_codec", "tile"},
++	}
++	for _, tc := range cases {
++		result, err := Parse(tc.link)
++		if err != nil {
++			t.Fatalf("valid link: %v", err)
++		}
++		if len(result.Outbounds) != 1 {
++			t.Fatal("missing olcrtc outbound")
++		}
++		got := result.Outbounds[0]
++		if got["type"] != "olcrtc" || got["provider"] != tc.provider || got["transport"] != tc.transport ||
++			got["room_id"] != tc.room || got["key"] != key || got["tag"] != tc.tag {
++			t.Fatal("olcrtc share fields do not match")
++		}
++		if tc.field != "" && got[tc.field] != tc.value {
++			t.Fatal("transport field lost")
++		}
++	}
++}
++
++func TestOLCRTCRejectsInvalidOrUnsupportedLinksWithoutKeyLeaks(t *testing.T) {
++	const key = "d823fa01cb3e0609b67322f7cf984c4ee2e4ce2e294936fc24ef38c9e59f4799"
++	for _, link := range []string{
++		"olcrtc://jitsi?datachannel@room#short",
++		"olcrtc://jitsi?datachannel@   #" + key,
++		"olcrtc://jitsi?datachannel@room\tother#" + key,
++		"olcrtc://jitsi?vp8channel<VP8-FPS=30>@room#" + key,
++		"olcrtc://unknown?datachannel@room#" + key,
++		"olcrtc://jitsi?unknown@room#" + key,
++		"olcrtc://telemost?datachannel@room#" + key,
++		"olcrtc://telemost?seichannel@room#" + key,
++		"olcrtc://wbstream?datachannel@room#" + key,
++		"olcrtc://jitsi?datachannel<fps=60>@room#" + key,
++		"olcrtc://jitsi?vp8channel<vp8-fps=30&vp8-fps=45>@room#" + key,
++		"olcrtc://jitsi?vp8channel<vp8-fps=-30>@room#" + key,
++		"olcrtc://jitsi?vp8channel<vp8-fps=30>@room#" + key + "\nSECRET",
++		"olcrtc://jitsi?datachannel@" + strings.Repeat("A", 2049) + "#" + key,
++	} {
++		_, err := Parse(link)
++		if err == nil {
++			t.Fatal("invalid olcrtc link accepted")
++		}
++		if strings.Contains(err.Error(), key) || strings.Contains(err.Error(), "SECRET") {
++			t.Fatal("sensitive information in parse error")
++		}
++	}
++}
+diff --git a/v2/config/paneluri/panel.go b/v2/config/paneluri/panel.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..eb072c6a1d8c3fa100595ff33bea4ad6395d6729
+--- /dev/null
++++ b/v2/config/paneluri/panel.go
+@@ -0,0 +1,156 @@
++// Package paneluri implements the native share formats exported by SawaMEN/3x-ui.
++// Decoders never include the input (which contains credentials) in errors.
++package paneluri
++
++import (
++	"encoding/base64"
++	"errors"
++	"net"
++	"net/url"
++	"strconv"
++	"strings"
++)
++
++const MaxPayload = 8 * 1024 * 1024
++
++type Result struct {
++	Outbounds []map[string]any `json:"outbounds,omitempty"`
++	Endpoints []map[string]any `json:"endpoints,omitempty"`
++}
++
++func DecodeBase64(text string) ([]byte, error) {
++	if len(text) > MaxPayload {
++		return nil, errors.New("share payload exceeds 8 MiB")
++	}
++	for _, encoding := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.StdEncoding} {
++		if data, err := encoding.DecodeString(text); err == nil {
++			return data, nil
++		}
++	}
++	return nil, errors.New("invalid base64 share payload")
++}
++
++func Handles(scheme string) bool {
++	switch scheme {
++	case "snell", "mieru", "mierus", "vpn", "tt", "trusttunnel", "sudoku", "fptn", "openflux", "pingtunnel", "olcrtc", "vetroff":
++		return true
++	}
++	return false
++}
++
++func Parse(link string) (Result, error) {
++	if len(link) > MaxPayload {
++		return Result{}, errors.New("share payload exceeds 8 MiB")
++	}
++	scheme, _, _ := strings.Cut(link, ":")
++	switch strings.ToLower(scheme) {
++	case "olcrtc":
++		return olcRTCLink(link)
++	case "vetroff":
++		return vetroffLink(link)
++	case "sudoku":
++		return sudokuLink(link)
++	case "fptn":
++		return fptnLink(link)
++	case "openflux":
++		return openFluxLink(link)
++	case "pingtunnel":
++		return pingTunnelLink(link)
++	case "snell":
++		return snell(link)
++	case "mieru", "mierus":
++		return mieru(link)
++	case "vpn":
++		data, err := DecodeBase64(strings.TrimPrefix(link, "vpn://"))
++		if err != nil {
++			return Result{}, err
++		}
++		return wireguard(string(data))
++	case "tt":
++		return trustTunnel(link)
++	case "trusttunnel":
++		return trustTunnelURL(link)
++	}
++	return Result{}, errors.New("unsupported share scheme")
++}
++
++func address(value string) (string, int, error) {
++	host, portText, err := net.SplitHostPort(value)
++	if err != nil {
++		return "", 0, errors.New("invalid server address")
++	}
++	port, err := strconv.Atoi(portText)
++	if err != nil || host == "" || port < 1 || port > 65535 {
++		return "", 0, errors.New("invalid server address or port")
++	}
++	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
++		return "", 0, errors.New("unspecified server address")
++	}
++	return host, port, nil
++}
++
++func serverURL(link string) (*url.URL, map[string]any, error) {
++	u, err := url.Parse(link)
++	if err != nil {
++		return nil, nil, errors.New("invalid share URL")
++	}
++	host, port, err := address(u.Host)
++	if err != nil {
++		return nil, nil, err
++	}
++	name := u.Fragment
++	if name == "" {
++		name = u.Scheme
++	}
++	return u, map[string]any{"server": host, "server_port": port, "tag": name}, nil
++}
++
++func snell(link string) (Result, error) {
++	u, out, err := serverURL(link)
++	if err != nil {
++		return Result{}, err
++	}
++	q := u.Query()
++	psk := q.Get("psk")
++	if psk == "" && u.User != nil {
++		psk = u.User.Username()
++	}
++	if psk == "" {
++		return Result{}, errors.New("Snell PSK is missing")
++	}
++	version := 4
++	if value := q.Get("version"); value != "" {
++		version, err = strconv.Atoi(value)
++		if err != nil {
++			return Result{}, errors.New("invalid Snell version")
++		}
++	}
++	if version != 4 && version != 6 {
++		return Result{}, errors.New("supported Snell client versions are 4 and 6")
++	}
++	out["type"], out["psk"], out["version"] = "snell", psk, version
++	if value := q.Get("userkey"); value != "" {
++		out["userkey"] = value
++	}
++	if version == 6 {
++		mode := q.Get("mode")
++		if mode != "" && mode != "default" && mode != "unshaped" && mode != "unsafe-raw" {
++			return Result{}, errors.New("invalid Snell v6 mode")
++		}
++		if mode != "" {
++			out["mode"] = mode
++		}
++	} else {
++		mode := q.Get("obfs")
++		if mode != "" && mode != "none" && mode != "http" && mode != "tls" {
++			return Result{}, errors.New("invalid Snell obfuscation")
++		}
++		if mode != "" {
++			out["obfs_mode"] = mode
++		}
++		if host := q.Get("obfs-host"); host != "" {
++			out["obfs_host"] = host
++		}
++	}
++	return Result{Outbounds: []map[string]any{out}}, nil
++}
+diff --git a/v2/config/paneluri/panel_test.go b/v2/config/paneluri/panel_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..a9096ee3261719c76b21c6d18b65d95c7c9372bf
+--- /dev/null
++++ b/v2/config/paneluri/panel_test.go
+@@ -0,0 +1,160 @@
++package paneluri
++
++import (
++	"encoding/base64"
++	"strings"
++	"testing"
++
++	pb "github.com/enfein/mieru/v3/pkg/appctl/appctlpb"
++	"google.golang.org/protobuf/proto"
++)
++
++func TestSnellPanelUserKey(t *testing.T) {
++	for _, version := range []string{"4", "6"} {
++		r, err := Parse("snell://shared%2Bkey@[2001:db8::1]:8443?version=" + version + "&userkey=user%2Bkey&mode=unshaped&obfs=http&obfs-host=example.org#Panel")
++		if err != nil {
++			t.Fatal(err)
++		}
++		o := r.Outbounds[0]
++		if o["psk"] != "shared+key" || o["userkey"] != "user+key" || o["server"] != "2001:db8::1" {
++			t.Fatalf("Snell options lost: %v", o)
++		}
++		if version == "6" && o["mode"] != "unshaped" {
++			t.Fatal("Snell v6 mode lost")
++		}
++		if version == "4" && o["obfs_host"] != "example.org" {
++			t.Fatal("Snell obfuscation host lost")
++		}
++	}
++}
++
++func TestMieruPanelFullConfiguration(t *testing.T) {
++	cfg := &pb.ClientConfig{ActiveProfile: proto.String("panel"), Profiles: []*pb.ClientProfile{{ProfileName: proto.String("panel"),
++		User: &pb.User{Name: proto.String("name"), Password: proto.String("password")}, Mtu: proto.Int32(1280),
++		HandshakeMode: pb.HandshakeMode_HANDSHAKE_NO_WAIT.Enum(), Multiplexing: &pb.MultiplexingConfig{Level: pb.MultiplexingLevel_MULTIPLEXING_HIGH.Enum()},
++		Servers: []*pb.ServerEndpoint{{DomainName: proto.String("server.example"), PortBindings: []*pb.PortBinding{
++			{Protocol: pb.TransportProtocol_TCP.Enum(), Port: proto.Int32(443)}, {Protocol: pb.TransportProtocol_UDP.Enum(), PortRange: proto.String("10000-10010")}}}}}}}
++	data, err := proto.Marshal(cfg)
++	if err != nil {
++		t.Fatal(err)
++	}
++	r, err := Parse("mieru://" + base64.StdEncoding.EncodeToString(data))
++	if err != nil {
++		t.Fatal(err)
++	}
++	o := r.Outbounds[0]
++	if o["server"] != "server.example" || o["mtu"] != int32(1280) || o["handshake_mode"] != "HANDSHAKE_NO_WAIT" || o["multiplexing"] != "MULTIPLEXING_HIGH" {
++		t.Fatal("Mieru profile options lost")
++	}
++	bindings := o["portBindings"].([]map[string]any)
++	if len(bindings) != 2 || bindings[1]["portRange"] != "10000-10010" {
++		t.Fatal("Mieru transport bindings lost")
++	}
++}
++
++func TestMieruRepeatedQueryValues(t *testing.T) {
++	r, err := Parse("mierus://name:pass@server.example?port=443&protocol=TCP&port=10000-10010&protocol=UDP&handshake-mode=HANDSHAKE_NO_WAIT&mtu=1280")
++	if err != nil {
++		t.Fatal(err)
++	}
++	o := r.Outbounds[0]
++	if o["handshake_mode"] != "HANDSHAKE_NO_WAIT" || len(o["portBindings"].([]map[string]any)) != 2 || o["mtu"] != 1280 {
++		t.Fatal("Mieru query options lost")
++	}
++}
++
++func TestAmneziaPanelVPNLink(t *testing.T) {
++	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
++	text := "[Interface]\nPrivateKey = " + key + "\nAddress = 10.8.0.2/32, fd00::2/128\nMTU = 1280\nJc = 4\nS3 = 20\nH1 = 123-456\nI1 = <b 0x01>\n[Peer]\nPublicKey = " + key + "\nEndpoint = [2001:db8::1]:51820\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n[Peer]\nPublicKey = " + key + "\nEndpoint = server.example:51821\nAllowedIPs = 10.9.0.0/16\n"
++	r, err := Parse("vpn://" + base64.RawURLEncoding.EncodeToString([]byte(text)))
++	if err != nil {
++		t.Fatal(err)
++	}
++	o := r.Endpoints[0]
++	if o["type"] != "awg" || o["mtu"] != 1280 || len(o["peers"].([]map[string]any)) != 2 {
++		t.Fatal("Amnezia interface or peers lost")
++	}
++	awg := o["awg"].(map[string]any)
++	if awg["s3"] != 20 || awg["h1"] != "123-456" || awg["i1"] != "<b 0x01>" {
++		t.Fatal("AWG v2 options lost")
++	}
++	if o["useIntegratedTun"] != false {
++		t.Fatal("Android import requested a second system TUN")
++	}
++}
++
++func TestAmneziaV3Options(t *testing.T) {
++	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
++	text := "[Interface]\nPrivateKey = " + key + "\nAddress = 10.8.0.2/32\nS1 = 20\nS2 = 20\nS3 = 20\nS4 = 20\nHeaderProtectionKey = " + key + "\nContentPaddingAddition = 5-10\nRekeyAfterTime = 90-120\nRandomTrailers = on\nDisableCookies = off\n[Peer]\nPublicKey = " + key + "\nEndpoint = server.example:51820\nAllowedIPs = 0.0.0.0/0\n"
++	r, err := Parse("vpn://" + base64.RawURLEncoding.EncodeToString([]byte(text)))
++	if err != nil {
++		t.Fatal(err)
++	}
++	awg := r.Endpoints[0]["awg"].(map[string]any)
++	if awg["header_protection_key"] != key || awg["content_padding_addition"] != "5-10" || awg["rekey_after_time"] != "90-120" || awg["random_trailers"] != true || awg["disable_cookies"] != false {
++		t.Fatal("AWG v3 options lost")
++	}
++}
++
++func trustLink(fields map[byte][]byte, addresses ...string) string {
++	data := []byte{}
++	put := func(tag byte, value []byte) {
++		data = append(data, tag)
++		if len(value) < 64 {
++			data = append(data, byte(len(value)))
++		} else {
++			data = append(data, byte(len(value)>>8)|0x40, byte(len(value)))
++		}
++		data = append(data, value...)
++	}
++	for tag, value := range fields {
++		put(tag, value)
++	}
++	for _, value := range addresses {
++		put(2, []byte(value))
++	}
++	return "tt://?" + base64.RawURLEncoding.EncodeToString(data)
++}
++
++func TestTrustTunnelNativeDeepLink(t *testing.T) {
++	fields := map[byte][]byte{0: {2}, 1: []byte("vpn.example"), 3: []byte("sni.example"), 5: []byte("user"), 6: []byte("password"), 9: {2}, 12: []byte(strings.Repeat("n", 80)), 63: []byte("future")}
++	r, err := Parse(trustLink(fields, "[2001:db8::1]:443", "server.example:8443"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(r.Outbounds) != 2 {
++		t.Fatal("TrustTunnel alternative addresses lost")
++	}
++	o := r.Outbounds[0]
++	if o["quic"] != true || o["username"] != "user" || o["tls"].(map[string]any)["server_name"] != "sni.example" {
++		t.Fatal("TrustTunnel credentials or transport lost")
++	}
++	if o["tls"].(map[string]any)["insecure"] == true {
++		t.Fatal("certificate verification was disabled")
++	}
++}
++
++func TestMalformedSharesAndSensitiveErrors(t *testing.T) {
++	for _, link := range []string{
++		"snell://secret@server.example:65536?version=4", "snell://secret@server.example:443?version=5",
++		"snell://secret@server.example:443?version=6&mode=bad", "vpn://invalid-secret", "mieru://invalid-secret",
++		"mierus://user:secret@server.example?port=70000&protocol=TCP", "mierus://user:secret@server.example?port=443&protocol=UDP&handshake-mode=bad",
++		"tt://?AQ", "tt://?", trustLink(map[byte][]byte{0: {3}}), trustLink(map[byte][]byte{14: []byte("http://secret")}),
++		trustLink(map[byte][]byte{0: {2}, 1: []byte("vpn.example"), 5: []byte("user"), 6: []byte("secret"), 10: {1}}, "server.example:443"),
++	} {
++		if _, err := Parse(link); err == nil {
++			t.Errorf("accepted malformed share scheme %s", strings.SplitN(link, ":", 2)[0])
++		} else if strings.Contains(err.Error(), "secret") {
++			t.Fatal("credentials leaked in parser error")
++		}
++	}
++}
++
++func FuzzTrustTunnel(f *testing.F) {
++	f.Add([]byte{1, 2, 'a', 'b'})
++	f.Fuzz(func(t *testing.T, data []byte) {
++		if len(data) <= 4096 {
++			_, _ = Parse("tt://?" + base64.RawURLEncoding.EncodeToString(data))
++		}
++	})
++}
+diff --git a/v2/config/paneluri/trusttunnel.go b/v2/config/paneluri/trusttunnel.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..410067cd52cfb2438fd42f7478948e212bc6c563
+--- /dev/null
++++ b/v2/config/paneluri/trusttunnel.go
+@@ -0,0 +1,165 @@
++package paneluri
++
++import (
++	"crypto/x509"
++	"encoding/pem"
++	"errors"
++	"net/url"
++	"unicode/utf8"
++)
++
++// TLS/QUIC integers are big endian, with their size in the first two bits.
++func varint(data []byte) (uint64, int, error) {
++	if len(data) == 0 {
++		return 0, 0, errors.New("truncated TrustTunnel integer")
++	}
++	n := 1 << (data[0] >> 6)
++	if len(data) < n {
++		return 0, 0, errors.New("truncated TrustTunnel integer")
++	}
++	value := uint64(data[0] & 63)
++	for _, b := range data[1:n] {
++		value = value<<8 | uint64(b)
++	}
++	return value, n, nil
++}
++
++func trustTunnel(link string) (Result, error) {
++	const prefix = "tt://?"
++	if len(link) < len(prefix) || link[:len(prefix)] != prefix {
++		return Result{}, errors.New("invalid TrustTunnel deep link")
++	}
++	data, err := DecodeBase64(link[len(prefix):])
++	if err != nil {
++		return Result{}, err
++	}
++	fields := map[uint64][]byte{}
++	addresses := []string{}
++	for len(data) > 0 {
++		tag, n, err := varint(data)
++		if err != nil {
++			return Result{}, err
++		}
++		data = data[n:]
++		size, n, err := varint(data)
++		if err != nil {
++			return Result{}, err
++		}
++		data = data[n:]
++		if size > uint64(len(data)) {
++			return Result{}, errors.New("truncated TrustTunnel field")
++		}
++		value := data[:int(size)]
++		data = data[int(size):]
++		if tag == 2 {
++			if !utf8.Valid(value) {
++				return Result{}, errors.New("invalid TrustTunnel address")
++			}
++			addresses = append(addresses, string(value))
++		} else {
++			fields[tag] = value
++		}
++	}
++	integer := func(tag uint64, fallback uint64) (uint64, error) {
++		value, exists := fields[tag]
++		if !exists {
++			return fallback, nil
++		}
++		v, n, err := varint(value)
++		if err != nil || n != len(value) {
++			return 0, errors.New("invalid TrustTunnel numeric field")
++		}
++		return v, nil
++	}
++	version, err := integer(0, 0)
++	if err != nil || version > 2 {
++		return Result{}, errors.New("unsupported TrustTunnel deep-link version")
++	}
++	protocol, err := integer(9, 1)
++	if err != nil || (protocol != 1 && protocol != 2) {
++		return Result{}, errors.New("unsupported TrustTunnel upstream protocol")
++	}
++	for _, tag := range []uint64{4, 7, 10} {
++		if value, exists := fields[tag]; exists && (len(value) != 1 || value[0] > 1) {
++			return Result{}, errors.New("invalid TrustTunnel boolean")
++		}
++	}
++	for _, tag := range []uint64{1, 3, 5, 6, 11, 12, 14} {
++		if !utf8.Valid(fields[tag]) {
++			return Result{}, errors.New("invalid TrustTunnel text field")
++		}
++	}
++	if sub := string(fields[14]); sub != "" {
++		u, err := url.Parse(sub)
++		if err != nil || u.Scheme != "https" || u.Hostname() == "" {
++			return Result{}, errors.New("TrustTunnel subscription URL must use HTTPS")
++		}
++		// No network fetching inside configuration parsing or VPN startup.
++		return Result{}, errors.New("TrustTunnel subscription deep links require a TrustTunnel subscription client; import static endpoint credentials instead")
++	}
++	if string(fields[10]) == "\x01" || len(fields[11]) > 0 {
++		return Result{}, errors.New("TrustTunnel anti-DPI/client-random options are not supported by this core")
++	}
++	if len(fields[1]) == 0 || len(fields[5]) == 0 || len(fields[6]) == 0 || len(addresses) == 0 {
++		return Result{}, errors.New("TrustTunnel required endpoint fields are missing")
++	}
++	tls := map[string]any{"enabled": true, "server_name": string(fields[1])}
++	if len(fields[3]) > 0 {
++		tls["server_name"] = string(fields[3])
++	}
++	if string(fields[7]) == "\x01" {
++		tls["insecure"] = true
++	}
++	if len(fields[8]) > 0 {
++		certificates, err := x509.ParseCertificates(fields[8])
++		if err != nil {
++			return Result{}, errors.New("invalid TrustTunnel DER certificate chain")
++		}
++		chain := ""
++		for _, cert := range certificates {
++			chain += string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
++		}
++		tls["certificate"] = []string{chain}
++	}
++	name := string(fields[12])
++	if name == "" {
++		name = "TrustTunnel"
++	}
++	result := Result{}
++	for _, value := range addresses {
++		host, port, err := address(value)
++		if err != nil {
++			return Result{}, err
++		}
++		out := map[string]any{"type": "trusttunnel", "tag": name, "server": host, "server_port": port,
++			"username": string(fields[5]), "password": string(fields[6]), "quic": protocol == 2, "tls": tls}
++		result.Outbounds = append(result.Outbounds, out)
++	}
++	return result, nil
++}
++
++func trustTunnelURL(link string) (Result, error) {
++	u, out, err := serverURL(link)
++	if err != nil {
++		return Result{}, err
++	}
++	if u.User == nil {
++		return Result{}, errors.New("TrustTunnel credentials are missing")
++	}
++	password, _ := u.User.Password()
++	if u.User.Username() == "" || password == "" {
++		return Result{}, errors.New("TrustTunnel credentials are missing")
++	}
++	q := u.Query()
++	sni := q.Get("sni")
++	if sni == "" {
++		sni = u.Hostname()
++	}
++	tls := map[string]any{"enabled": true, "server_name": sni}
++	if q.Get("insecure") == "1" || q.Get("insecure") == "true" {
++		tls["insecure"] = true
++	}
++	out["type"], out["username"], out["password"], out["tls"] = "trusttunnel", u.User.Username(), password, tls
++	out["quic"] = q.Get("quic") == "1" || q.Get("quic") == "true"
++	return Result{Outbounds: []map[string]any{out}}, nil
++}
+diff --git a/v2/config/paneluri/vetroff.go b/v2/config/paneluri/vetroff.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..bac4bc64f539b23ae15f32394c9a32f8b229e972
+--- /dev/null
++++ b/v2/config/paneluri/vetroff.go
+@@ -0,0 +1,27 @@
++package paneluri
++
++import (
++	"errors"
++	"net/url"
++
++	vetroff "github.com/SawaMEN/VetroffProxy"
++)
++
++// vetroffLink accepts the canonical, versioned VetroffProxy share format.
++// Keep credentials in the private outbound option; never put them in tags
++// or parser errors.
++func vetroffLink(link string) (Result, error) {
++	config, err := vetroff.ClientConfigFromLink(link)
++	if err != nil {
++		return Result{}, errors.New("vetroff: invalid connection link")
++	}
++	name := "VetrOFFProxy"
++	if parsed, err := url.Parse(config.ServerURL); err == nil && parsed.Hostname() != "" {
++		name += " · " + parsed.Hostname()
++	}
++	return Result{Outbounds: []map[string]any{{
++		"type": "vetroff",
++		"tag":  name,
++		"link": link,
++	}}}, nil
++}
+diff --git a/v2/config/paneluri/vetroff_test.go b/v2/config/paneluri/vetroff_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..75873472d1cff104848c4769985c22c74cfac4bc
+--- /dev/null
++++ b/v2/config/paneluri/vetroff_test.go
+@@ -0,0 +1,39 @@
++package paneluri
++
++import (
++	"encoding/base64"
++	"strings"
++	"testing"
++)
++
++func TestVetrOFFShareLinkImportsAsNativeOutbound(t *testing.T) {
++	payload := `{"v":1,"servers":["https://edge.example.com","https://backup.example.com"],"username":"alice","password":"private-secret","transport":"xhttp-stream-one","xhttp_path":"/connect","tls":"go"}`
++	link := "vetroff://" + base64.RawURLEncoding.EncodeToString([]byte(payload))
++	if !Handles("vetroff") {
++		t.Fatal("VetrOFFProxy share links not registered")
++	}
++	decoded, err := Parse(link)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(decoded.Outbounds) != 1 || decoded.Outbounds[0]["type"] != "vetroff" ||
++		decoded.Outbounds[0]["link"] != link || decoded.Outbounds[0]["tag"] != "VetrOFFProxy · edge.example.com" {
++		t.Fatal("VetrOFFProxy profile import lost its native type, link or safe display name")
++	}
++}
++
++func TestVetrOFFShareLinkRejectsInvalidProfilesWithoutSecrets(t *testing.T) {
++	for _, raw := range []string{
++		`{"v":2,"servers":["https://edge.example.com"],"username":"alice","password":"private-secret"}`,
++		`{"v":1,"servers":[],"username":"alice","password":"private-secret"}`,
++		`{"v":1,"servers":["https://edge.example.com"],"username":"alice","password":"private-secret","transport":"unsupported"}`,
++		`{"v":1,"servers":["https://edge.example.com"],"username":"alice","password":"private-secret","unknown":true}`,
++		`{"v":1,"v":1,"servers":["https://edge.example.com"],"username":"alice","password":"private-secret"}`,
++	} {
++		uri := "vetroff://" + base64.RawURLEncoding.EncodeToString([]byte(raw))
++		_, err := Parse(uri)
++		if err == nil || strings.Contains(err.Error(), "private-secret") || strings.Contains(err.Error(), uri) {
++			t.Fatal("invalid VetrOFFProxy profile was accepted or leaked credentials")
++		}
++	}
++}
+diff --git a/v2/config/paneluri/wireguard.go b/v2/config/paneluri/wireguard.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..119931c9ccdb3af1007358df2f7317f445e26449
+--- /dev/null
++++ b/v2/config/paneluri/wireguard.go
+@@ -0,0 +1,174 @@
++package paneluri
++
++import (
++	"errors"
++	"net/netip"
++	"strconv"
++	"strings"
++)
++
++func wireguard(text string) (Result, error) {
++	section := ""
++	iface := map[string]string{}
++	peers := []map[string]string{}
++	name := "AmneziaWG"
++	for _, line := range strings.Split(text, "\n") {
++		line = strings.TrimSpace(line)
++		if strings.HasPrefix(line, "# Name = ") {
++			name = strings.TrimPrefix(line, "# Name = ")
++		}
++		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
++			continue
++		}
++		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
++			section = strings.ToLower(strings.Trim(line, "[]"))
++			if section == "peer" {
++				peers = append(peers, map[string]string{})
++			}
++			continue
++		}
++		key, value, ok := strings.Cut(line, "=")
++		if !ok {
++			return Result{}, errors.New("invalid WireGuard configuration line")
++		}
++		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
++		switch section {
++		case "interface":
++			iface[key] = value
++		case "peer":
++			peers[len(peers)-1][key] = value
++		default:
++			return Result{}, errors.New("invalid WireGuard configuration section")
++		}
++	}
++	validKey := func(key string) bool { data, err := DecodeBase64(key); return err == nil && len(data) == 32 }
++	if !validKey(iface["PrivateKey"]) {
++		return Result{}, errors.New("invalid WireGuard private key")
++	}
++	addresses, err := prefixes(iface["Address"])
++	if err != nil || len(addresses) == 0 {
++		return Result{}, errors.New("invalid WireGuard interface address")
++	}
++	// Android's VPN service already owns the OS TUN; use the userspace stack.
++	endpoint := map[string]any{"type": "awg", "tag": name, "private_key": iface["PrivateKey"], "address": addresses, "useIntegratedTun": false}
++	if value := iface["MTU"]; value != "" {
++		mtu, err := strconv.Atoi(value)
++		if err != nil || mtu < 576 || mtu > 65535 {
++			return Result{}, errors.New("invalid WireGuard MTU")
++		}
++		endpoint["mtu"] = mtu
++	}
++	if value := iface["ListenPort"]; value != "" {
++		n, err := strconv.Atoi(value)
++		if err != nil || n < 0 || n > 65535 {
++			return Result{}, errors.New("invalid WireGuard listen port")
++		}
++		endpoint["listen_port"] = n
++	}
++	awg := map[string]any{}
++	if value := iface["HeaderProtectionKey"]; value != "" {
++		if !validKey(value) {
++			return Result{}, errors.New("invalid AWG header protection key")
++		}
++		awg["header_protection_key"] = value
++	}
++	for _, field := range []struct{ source, target string }{
++		{"ContentPaddingAddition", "content_padding_addition"}, {"RekeyAfterTime", "rekey_after_time"}, {"RekeyTimeout", "rekey_timeout"},
++		{"RejectAfterTime", "reject_after_time"}, {"KeepaliveTimeout", "keepalive_timeout"}, {"MaxHandshakeAttempts", "max_handshake_attempts"},
++	} {
++		if value := iface[field.source]; value != "" {
++			parts := strings.Split(value, "-")
++			if len(parts) > 2 {
++				return Result{}, errors.New("invalid AWG option range")
++			}
++			previous := uint64(0)
++			for _, part := range parts {
++				n, err := strconv.ParseUint(part, 10, 32)
++				if err != nil || n < previous {
++					return Result{}, errors.New("invalid AWG option range")
++				}
++				previous = n
++			}
++			awg[field.target] = value
++		}
++	}
++	for _, field := range []struct{ source, target string }{{"RandomTrailers", "random_trailers"}, {"DisableCookies", "disable_cookies"}} {
++		if value := strings.ToLower(iface[field.source]); value != "" {
++			switch value {
++			case "on", "true", "1":
++				awg[field.target] = true
++			case "off", "false", "0":
++				awg[field.target] = false
++			default:
++				return Result{}, errors.New("invalid AWG boolean option")
++			}
++		}
++	}
++	for _, key := range []string{"Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4"} {
++		if value := iface[key]; value != "" {
++			n, err := strconv.Atoi(value)
++			if err != nil || n < 0 {
++				return Result{}, errors.New("invalid AmneziaWG numeric option")
++			}
++			awg[strings.ToLower(key)] = n
++		}
++	}
++	for _, key := range []string{"H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4", "I5"} {
++		if value := iface[key]; value != "" {
++			awg[strings.ToLower(key)] = value
++		}
++	}
++	endpoint["awg"] = awg
++	entries := []map[string]any{}
++	for _, peer := range peers {
++		if !validKey(peer["PublicKey"]) {
++			return Result{}, errors.New("invalid WireGuard peer public key")
++		}
++		host, port, err := address(peer["Endpoint"])
++		if err != nil {
++			return Result{}, err
++		}
++		allowed, err := prefixes(peer["AllowedIPs"])
++		if err != nil {
++			return Result{}, err
++		}
++		if len(allowed) == 0 {
++			return Result{}, errors.New("WireGuard peer allowed IPs are missing")
++		}
++		entry := map[string]any{"address": host, "port": port, "public_key": peer["PublicKey"], "allowed_ips": allowed}
++		if value := peer["PresharedKey"]; value != "" {
++			if !validKey(value) {
++				return Result{}, errors.New("invalid WireGuard preshared key")
++			}
++			entry["preshared_key"] = value
++		}
++		if value := peer["PersistentKeepalive"]; value != "" {
++			n, err := strconv.Atoi(value)
++			if err != nil || n < 0 || n > 65535 {
++				return Result{}, errors.New("invalid WireGuard keepalive")
++			}
++			entry["persistent_keepalive_interval"] = n
++		}
++		entries = append(entries, entry)
++	}
++	if len(entries) == 0 {
++		return Result{}, errors.New("WireGuard peers are missing")
++	}
++	endpoint["peers"] = entries
++	return Result{Endpoints: []map[string]any{endpoint}}, nil
++}
++
++func prefixes(value string) ([]string, error) {
++	result := []string{}
++	if value == "" {
++		return result, nil
++	}
++	for _, item := range strings.Split(value, ",") {
++		prefix, err := netip.ParsePrefix(strings.TrimSpace(item))
++		if err != nil {
++			return nil, errors.New("invalid WireGuard IP prefix")
++		}
++		result = append(result, prefix.String())
++	}
++	return result, nil
++}
+diff --git a/v2/config/parser.go b/v2/config/parser.go
+index 3518d691b527ea86d98e47bffa9232a7d94895d6..76f02073c37e606eb6894792d28389e6e8d23db2 100644
+--- a/v2/config/parser.go
++++ b/v2/config/parser.go
+@@ -8,6 +8,7 @@ import (
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
++	"io"
+ 	"os"
+ 	"slices"
+ 	"strconv"
+@@ -27,15 +28,34 @@ import (
+ //go:embed config.json.template
+ var configByte []byte
+ 
++const MaxConfigBytes = 8 * 1024 * 1024
++
+ func ReadContent(ctx context.Context, opt *ReadOptions) ([]byte, error) {
+-	if opt.Content == "" {
+-		contentBytes, err := os.ReadFile(opt.Path)
+-		if err != nil {
+-			return nil, err
++	if err := ctx.Err(); err != nil {
++		return nil, err
++	}
++	if opt.Content != "" {
++		if len(opt.Content) > MaxConfigBytes {
++			return nil, fmt.Errorf("configuration exceeds 8 MiB")
+ 		}
+-		opt.Content = string(contentBytes)
++		return []byte(opt.Content), nil
++	}
++	file, err := os.Open(opt.Path)
++	if err != nil {
++		return nil, err
++	}
++	defer file.Close()
++	content, err := io.ReadAll(io.LimitReader(file, MaxConfigBytes+1))
++	if err != nil {
++		return nil, err
++	}
++	if len(content) > MaxConfigBytes {
++		return nil, fmt.Errorf("configuration exceeds 8 MiB")
+ 	}
+-	return []byte(opt.Content), nil
++	if err := ctx.Err(); err != nil {
++		return nil, err
++	}
++	return content, nil
+ }
+ 
+ func ParseConfig(ctx context.Context, opt *ReadOptions, debug bool, configOpt *HiddifyOptions, fullConfig bool) (*option.Options, error) {
+@@ -43,7 +63,7 @@ func ParseConfig(ctx context.Context, opt *ReadOptions, debug bool, configOpt *H
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	return parseConfigContent(ctx, content, debug, nil, false)
++	return parseConfigContent(ctx, content, debug, configOpt, fullConfig)
+ }
+ 
+ // ParseConfigBytes is ParseConfig as text; an encrypted config is refused (ErrProtected).
+@@ -81,7 +101,14 @@ func parseOpenedContent(ctx context.Context, content []byte, configOpt *HiddifyO
+ 	// The content is JSON, YAML or text. JSON and YAML are read as sing-box / hiddify-core first, then as Clash,
+ 	// then as Xray; text is share links.
+ 	var structured any
+-	isStructured := json.NewDecoder(SJ.NewCommentFilter(bytes.NewReader(content))).Decode(&structured) == nil
++	decoder := json.NewDecoder(SJ.NewCommentFilter(bytes.NewReader(content)))
++	isStructured := decoder.Decode(&structured) == nil
++	if isStructured {
++		var trailing any
++		if err := decoder.Decode(&trailing); err != io.EOF {
++			return nil, fmt.Errorf("[SingboxParser] trailing JSON content")
++		}
++	}
+ 	if !isStructured {
+ 		var yamlValue any
+ 		if yaml.Unmarshal(content, &yamlValue) == nil && isYAMLConfig(yamlValue) {
+@@ -91,7 +118,6 @@ func parseOpenedContent(ctx context.Context, content []byte, configOpt *HiddifyO
+ 	if !isStructured {
+ 		return parseShareLinks(ctx, content, configOpt)
+ 	}
+-
+ 	options, singboxErr := parseSingboxContent(ctx, structured, configOpt, fullConfig)
+ 	if singboxErr == nil {
+ 		return options, nil
+@@ -135,6 +161,12 @@ func parseShareLinks(ctx context.Context, content []byte, configOpt *HiddifyOpti
+ 		return nil, fmt.Errorf("unable to determine config format: %w", ErrHTMLContent)
+ 	}
+ 	content = expandSubscriptionLinks(ctx, content)
++	if links, handled, err := parsePanelLinks(ctx, string(content)); handled {
++		if err != nil {
++			return nil, err
++		}
++		return patchConfigOptions(ctx, links, "PanelShareParser", configOpt)
++	}
+ 	v2ray, skipped, err := ray2sing.Ray2SingboxOptionsReport(ctx, string(content), configOpt.UseXrayCoreWhenPossible)
+ 	if err != nil {
+ 		// what the links were and why none was read (ray2sing.NoOutboundsError), with no part of a link
+@@ -193,18 +225,15 @@ func parseSingboxContent(ctx context.Context, structured any, configOpt *Hiddify
+ 			}
+ 		}
+ 	} else if jsonArray, ok := structured.([]interface{}); ok {
+-		if len(jsonArray) == 0 {
+-			return nil, fmt.Errorf("[SingboxParser] no outbounds found")
++		if fullConfig || (configOpt != nil && configOpt.EnableFullConfig) {
++			return nil, fmt.Errorf("[SingboxParser] a configuration array cannot be used in full-config mode")
+ 		}
+-		outbounds := make([]interface{}, 0, len(jsonArray))
+-		for i, item := range jsonArray {
+-			itemObj, ok := item.(map[string]interface{})
+-			if !ok {
+-				return nil, fmt.Errorf("[SingboxParser] outbound at index %d is %T, expected a json object", i, item)
+-			}
+-			outbounds = append(outbounds, itemObj)
++		// Distinguish panel subscription arrays of full config objects from
++		// simple outbound arrays. Each full config gets namespaced tags so
++		// that overlapping proxy names and local detour references survive.
++		if err := mergePanelJSONArray(jsonObj, jsonArray); err != nil {
++			return nil, err
+ 		}
+-		jsonObj["outbounds"] = outbounds
+ 	} else {
+ 		return nil, fmt.Errorf("[SingboxParser] incorrect json format: expected a json object or an array of outbound objects, got %T", structured)
+ 	}
+diff --git a/v2/config/parser_array_test.go b/v2/config/parser_array_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..2f1a7340a7526613b542006a0303cc8b3d19862c
+--- /dev/null
++++ b/v2/config/parser_array_test.go
+@@ -0,0 +1,53 @@
++package config
++
++import (
++	"strings"
++	"testing"
++)
++
++func TestParseConfigContentAcceptsTopLevelOutboundArray(t *testing.T) {
++	content := []byte(`[
++  {"type": "socks", "tag": "proxy-1", "server": "127.0.0.1", "server_port": 1080},
++  {"type": "socks", "tag": "proxy-2", "server": "127.0.0.2", "server_port": 1080}
++]`)
++
++	opts, err := parseConfigContent(testContext(t), content, false, DefaultHiddifyOptions(), false)
++	if err != nil {
++		t.Fatalf("top-level outbound array rejected: %v", err)
++	}
++	if len(opts.Outbounds) != 2 {
++		t.Fatalf("expected 2 outbounds, got %d", len(opts.Outbounds))
++	}
++}
++
++func TestParseConfigContentAcceptsEmptyOutboundArray(t *testing.T) {
++	_, err := parseConfigContent(testContext(t), []byte(`[]`), false, DefaultHiddifyOptions(), false)
++	if err == nil {
++		t.Fatal("expected an empty array to be reported as a config with no outbounds")
++	}
++	if !strings.Contains(err.Error(), "outbounds") {
++		t.Fatalf("error should mention outbounds, got: %v", err)
++	}
++}
++
++func TestParseConfigContentRejectsArrayOfNonObjects(t *testing.T) {
++	_, err := parseConfigContent(testContext(t), []byte(`["vmess://a", "vmess://b"]`), false, DefaultHiddifyOptions(), false)
++	if err == nil {
++		t.Fatal("expected an array of strings to be rejected")
++	}
++	if !strings.Contains(err.Error(), "index 0") {
++		t.Fatalf("error should point at the offending element, got: %v", err)
++	}
++}
++
++func TestParseConfigContentErrorNamesUnexpectedType(t *testing.T) {
++	for _, content := range []string{`42`, `"a string"`, `null`} {
++		_, err := parseConfigContent(testContext(t), []byte(content), false, DefaultHiddifyOptions(), false)
++		if err == nil {
++			t.Fatalf("expected %q to be rejected", content)
++		}
++		if !strings.Contains(err.Error(), "expected a json object") {
++			t.Fatalf("error for %q should say what was expected, got: %v", content, err)
++		}
++	}
++}
+diff --git a/v2/config/parser_regression_test.go b/v2/config/parser_regression_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..dda5da3a4b2b2cff570cf4a7fd17ce6f23ae4008
+--- /dev/null
++++ b/v2/config/parser_regression_test.go
+@@ -0,0 +1,41 @@
++package config
++
++import (
++	"github.com/sagernet/sing-box/experimental/libbox"
++	"testing"
++)
++
++func TestParserAcceptedJSONShapes(t *testing.T) {
++	ctx := libbox.BaseContext(nil)
++	for _, input := range []string{`{"type":"direct","tag":"direct"}`, `[{"type":"direct","tag":"direct"}]`, `{"outbounds":[{"type":"direct","tag":"direct"}]}`} {
++		parsed, err := ParseConfig(ctx, &ReadOptions{Content: input}, false, DefaultHiddifyOptions(), false)
++		if err != nil {
++			t.Fatalf("%s: %v", input, err)
++		}
++		if len(parsed.Outbounds) != 1 || parsed.Outbounds[0].Tag != "direct" {
++			t.Fatalf("lost outbound: %+v", parsed)
++		}
++	}
++}
++func TestParserPreservesFullConfig(t *testing.T) {
++	parsed, err := ParseConfig(libbox.BaseContext(nil), &ReadOptions{Content: `{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}`}, false, DefaultHiddifyOptions(), true)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if parsed.Route == nil || parsed.Route.Final.Tag != "direct" {
++		t.Fatal("route discarded")
++	}
++}
++func TestParserRejectsTrailingJSON(t *testing.T) {
++	_, err := ParseConfig(libbox.BaseContext(nil), &ReadOptions{Content: `{"type":"direct"} {"type":"direct"}`}, false, nil, false)
++	if err == nil {
++		t.Fatal("accepted trailing JSON")
++	}
++}
++
++func TestReadContentRejectsOversizedInput(t *testing.T) {
++	_, err := ReadContent(libbox.BaseContext(nil), &ReadOptions{Content: string(make([]byte, MaxConfigBytes+1))})
++	if err == nil {
++		t.Fatal("oversized content accepted")
++	}
++}

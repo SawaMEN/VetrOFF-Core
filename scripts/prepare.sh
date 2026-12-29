@@ -112,30 +112,25 @@ fi
 core_tree=$(verify_patched_tree "$WORK" "$core" "$CORE_SHA" "$CORE_TREE")
 sing_tree=$(verify_patched_tree "$WORK/hiddify-sing-box" "$sing" "$SING_SHA" "$SING_TREE")
 ray_tree=$(verify_patched_tree "$WORK/ray2sing" "$ray" "$RAY_SHA" "$RAY_TREE")
-# Verify the original rebased trees before applying the explicit dependency overlay.
-source "$ROOT/scripts/dependency-compat.sh"
-# Apply panel compatibility after verification of the base series.
-git -C "$WORK/hiddify-sing-box" apply --index --whitespace=nowarn "$ROOT/patches/hiddify-sing-box/panel-legacy-warp.patch"
-core_tree=$(git -C "$WORK" write-tree)
-sing_tree=$(git -C "$WORK/hiddify-sing-box" write-tree)
 git -C "$WORK/hiddify-sing-box" -c 'url.https://github.com/.insteadOf=git@github.com:' \
-  submodule update --init --recursive --jobs 4
+  submodule update --init --recursive --depth 1 --jobs 4
 
-if [[ "$sing" == b11238d229fec1044638129e5bfb6d21ee81a46c ]]; then
-  soar="$WORK/hiddify-sing-box/replace/soar"
-  assert_sha "$soar" e18587bc9fb62f326124d1f3eb0ceb31708bd077
-  test ! -e "$soar/vetroff_abort.go"
-  cp "$ROOT/patches/dependencies/soar-abort.go" "$soar/vetroff_abort.go"
-  git -C "$soar" add -- vetroff_abort.go
-fi
+# The reverse VLESS and Vision extensions live on the upstream sing-vmess pin.
+vmess="$WORK/hiddify-sing-box/replace/sing-vmess"
+vmess_base=$(< "$ROOT/patches/sing-vmess/base-revision")
+vmess_expected=$(< "$ROOT/patches/sing-vmess/expected-tree")
+assert_sha "$vmess" "$vmess_base"
+apply_series sing-vmess "$vmess" "$vmess_base" "$vmess_base"
+vmess_tree=$(verify_patched_tree "$vmess" "$vmess_base" "$vmess_base" "$vmess_expected")
 
-# The nested dependency overlay is part of the released source tree.
-mdns="$WORK/hiddify-sing-box/replace/MasterDnsVPN"
-mdns_base=$(< "$ROOT/patches/masterdns/base-revision")
-mdns_expected=$(< "$ROOT/patches/masterdns/expected-tree")
-assert_sha "$mdns" "$mdns_base"
-apply_series masterdns "$mdns" "$mdns_base" "$mdns_base"
-mdns_tree=$(verify_patched_tree "$mdns" "$mdns_base" "$mdns_base" "$mdns_expected")
+# Keep the same Xray revision as Hiddify. The patch preserves empty UDP
+# datagrams in the reverse multiplexer's pipes.
+xray="$WORK/third_party/xray-core"
+xray_base=$(< "$ROOT/patches/xray-core/base-revision")
+xray_expected=$(< "$ROOT/patches/xray-core/expected-tree")
+checkout_source "$xray" https://github.com/hiddify/xray-core.git "$xray_base"
+apply_series xray-core "$xray" "$xray_base" "$xray_base"
+xray_tree=$(verify_patched_tree "$xray" "$xray_base" "$xray_base" "$xray_expected")
 
 nested_manifest > "$ROOT/.build/nested-sources.lock"
 cat > "$ROOT/.build/prepared-sources.lock" <<LOCK
@@ -146,7 +141,9 @@ RAY_SHA=$ray
 CORE_TREE=$core_tree
 SING_TREE=$sing_tree
 RAY_TREE=$ray_tree
-MASTERDNS_SHA=$mdns_base
-MASTERDNS_TREE=$mdns_tree
+SING_VMESS_SHA=$vmess_base
+SING_VMESS_TREE=$vmess_tree
+XRAY_SHA=$xray_base
+XRAY_TREE=$xray_tree
 LOCK
 echo 'Applied all source and nested dependency patch series and verified the source trees for locked revisions.'

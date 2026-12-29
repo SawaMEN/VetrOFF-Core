@@ -106,7 +106,7 @@ jobs:
           - { goos: linux, goarch: amd64, runner: ubuntu-24.04 }
           - { goos: linux, goarch: arm64, runner: ubuntu-24.04 }
           - { goos: windows, goarch: amd64, runner: ubuntu-24.04 }
-          - { goos: darwin, goarch: arm64, runner: macos-15 }
+          - { goos: darwin, goarch: arm64, runner: macos-15-intel }
           - { goos: darwin, goarch: amd64, runner: macos-15-intel }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 100
@@ -122,9 +122,6 @@ jobs:
         with:
           go-version-file: .build/hiddify-core/go.mod
           cache-dependency-path: .build/hiddify-core/go.sum
-      - name: Install macOS checksum tools
-        if: matrix.goos == 'darwin'
-        run: brew install coreutils
       - run: bash scripts/build.sh --reuse-sources
         env:
           GOOS: ${{ matrix.goos }}
@@ -196,8 +193,8 @@ jobs:
       matrix:
         include:
           - { target: android-arm64, runner: ubuntu-24.04 }
-          - { target: ios, runner: macos-15 }
-          - { target: macos, runner: macos-15 }
+          - { target: ios, runner: macos-15-intel }
+          - { target: macos, runner: macos-15-intel }
           - { target: linux-amd64, runner: ubuntu-24.04 }
           - { target: linux-arm64, runner: ubuntu-24.04 }
           - { target: windows-amd64, runner: ubuntu-24.04 }
@@ -234,9 +231,6 @@ jobs:
       - name: Install MinGW
         if: matrix.target == 'windows-amd64'
         run: sudo apt-get update && sudo apt-get install -y mingw-w64
-      - name: Install macOS checksum tools
-        if: runner.os == 'macOS'
-        run: brew install coreutils
       - name: Install OpenWrt package tools
         if: matrix.target == 'openwrt'
         run: |

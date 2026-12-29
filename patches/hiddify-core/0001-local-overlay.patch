@@ -1,0 +1,252 @@
+diff --git a/.fpm_openwrt b/.fpm_openwrt
+new file mode 100644
+index 0000000000000000000000000000000000000000..aef7f8a1022be49a3392a6c3c4e368216512c7bf
+--- /dev/null
++++ b/.fpm_openwrt
+@@ -0,0 +1,27 @@
++-s dir
++--name hiddify-core
++--category net
++--license GPL-3.0-or-later
++--description "The universal proxy platform."
++--url "https://hiddify.com/"
++--maintainer "hiddify <wrt@hiddify.com>"
++--no-deb-generate-changes
++
++--config-files /etc/config/hiddify
++--config-files /etc/hiddify/config.json
++
++--depends ca-bundle
++--depends kmod-inet-diag
++--depends kmod-tun
++--depends firewall4
++--depends kmod-nft-queue
++
++--before-remove release/config/openwrt.prerm
++
++release/config/config.json=/etc/hiddify/config.json
++
++release/config/openwrt.conf=/etc/config/hiddify
++release/config/openwrt.init=/etc/init.d/hiddify
++release/config/openwrt.keep=/lib/upgrade/keep.d/hiddify 
++
++LICENSE.md=/usr/share/licenses/hiddify-core/LICENSE.md
+\ No newline at end of file
+diff --git a/Makefile b/Makefile
+index 1761f4898f068901ca97caebe3d2ca0aca531b4b..61e1d9e099bd85d8d03ded5c82dfa85992f04233 100644
+--- a/Makefile
++++ b/Makefile
+@@ -338,9 +338,9 @@ linux-custom: prepare  install_cronet
+ 	make webui
+ 
+ macos-amd64:
+-	env GOOS=darwin GOARCH=amd64 CGO_CFLAGS="-mmacosx-version-min=13.0 -O2" CGO_LDFLAGS="-mmacosx-version-min=13.0 -O2 -Wl,-no_warn_duplicate_libraries" CGO_ENABLED=1 go build $(SMALL_GOFLAGS) -trimpath -ldflags="$(LINKNAME_LDFLAGS) $(EMBED_LDFLAGS)" -tags $(call tags,$(TAGS) $(MACOS_ADD_TAGS)) -buildmode=c-shared -o $(BINDIR)/$(LIBNAME)-amd64.dylib ./platform/desktop
++	env GOOS=darwin GOARCH=amd64 CGO_CFLAGS="-mmacosx-version-min=13.0 -O2" CGO_LDFLAGS="-mmacosx-version-min=13.0 -O2 -Wl,-no_warn_duplicate_libraries" CGO_ENABLED=1 go build $(SMALL_GOFLAGS) -trimpath -ldflags="$(LINKNAME_LDFLAGS) $(CODE_VERSION) $(EMBED_LDFLAGS)" -tags $(call tags,$(TAGS) $(MACOS_ADD_TAGS)) -buildmode=c-shared -o $(BINDIR)/$(LIBNAME)-amd64.dylib ./platform/desktop
+ macos-arm64:
+-	env GOOS=darwin GOARCH=arm64 CGO_CFLAGS="-mmacosx-version-min=13.0 -O2" CGO_LDFLAGS="-mmacosx-version-min=13.0 -O2 -Wl,-no_warn_duplicate_libraries" CGO_ENABLED=1 go build $(SMALL_GOFLAGS) -trimpath -ldflags="$(LINKNAME_LDFLAGS) $(EMBED_LDFLAGS)" -tags $(call tags,$(TAGS) $(MACOS_ADD_TAGS)) -buildmode=c-shared -o $(BINDIR)/$(LIBNAME)-arm64.dylib ./platform/desktop
++	env GOOS=darwin GOARCH=arm64 CGO_CFLAGS="-mmacosx-version-min=13.0 -O2" CGO_LDFLAGS="-mmacosx-version-min=13.0 -O2 -Wl,-no_warn_duplicate_libraries" CGO_ENABLED=1 go build $(SMALL_GOFLAGS) -trimpath -ldflags="$(LINKNAME_LDFLAGS) $(CODE_VERSION) $(EMBED_LDFLAGS)" -tags $(call tags,$(TAGS) $(MACOS_ADD_TAGS)) -buildmode=c-shared -o $(BINDIR)/$(LIBNAME)-arm64.dylib ./platform/desktop
+ 
+ # Packet-tunnel / system-extension bind: the macOS VPN mode, so the same tags as the macOS dylib.
+ .PHONY: macos-tunnel
+@@ -378,7 +378,7 @@ macos-lite: prepare
+ 
+ 
+ prepare: 
+-	go mod tidy
++	go list -mod=readonly -m >/dev/null
+ 
+ # Print a Makefile variable, e.g. `make -s print-CLI_TAGS` (used by CI).
+ print-%:
+diff --git a/cmd/android-root/main.go b/cmd/android-root/main.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..85fbf814adf8abcdeb7413697266feb85fd927b9
+--- /dev/null
++++ b/cmd/android-root/main.go
+@@ -0,0 +1,85 @@
++// Android root companion: no Android VpnService or Java platform callback.
++package main
++
++import (
++	"encoding/json"
++	"fmt"
++	"io"
++	"os"
++	"os/signal"
++	"path/filepath"
++	"syscall"
++	"time"
++
++	"github.com/hiddify/hiddify-core/v2/config"
++	"github.com/hiddify/hiddify-core/v2/hcore"
++	"github.com/sagernet/sing-box/experimental/libbox"
++)
++
++type envelope struct {
++	Base               string          `json:"base"`
++	Port               int             `json:"port"`
++	Secret             string          `json:"secret"`
++	Options            json.RawMessage `json:"options"`
++	Config             string          `json:"config"`
++	AutoStart          bool            `json:"autoStart"`
++	Name               string          `json:"name"`
++	Debug              bool            `json:"debug"`
++	DisableMemoryLimit bool            `json:"disableMemoryLimit"`
++}
++
++func run() error {
++	if os.Getuid() != 0 {
++		return fmt.Errorf("root permission required")
++	}
++	if len(os.Args) != 2 {
++		return fmt.Errorf("expected private configuration file")
++	}
++	content, err := os.ReadFile(os.Args[1])
++	if err != nil {
++		return err
++	}
++	var args envelope
++	if err = json.Unmarshal(content, &args); err != nil {
++		return err
++	}
++	if args.Port < 1 || args.Port > 65535 || len(args.Secret) < 32 || !filepath.IsAbs(args.Base) {
++		return fmt.Errorf("invalid root configuration")
++	}
++	if err = hcore.Setup(&hcore.SetupRequest{BasePath: args.Base, WorkingDir: args.Base, TempDir: filepath.Join(args.Base, "tmp"), Mode: hcore.SetupMode_GRPC_BACKGROUND_INSECURE, Listen: fmt.Sprintf("127.0.0.1:%d", args.Port), Secret: args.Secret, Debug: args.Debug}, nil); err != nil {
++		return err
++	}
++	defer hcore.Close(hcore.SetupMode_GRPC_BACKGROUND_INSECURE)
++	if err = config.SetNetworkPrivacyPolicyJSON(string(args.Options)); err != nil {
++		return err
++	}
++	if _, err = hcore.ChangeHiddifySettings(&hcore.ChangeHiddifySettingsRequest{HiddifySettingsJson: string(args.Options)}, false); err != nil {
++		return err
++	}
++	if args.AutoStart {
++		if _, err = hcore.StartService(libbox.BaseContext(nil), &hcore.StartRequest{ConfigPath: args.Config, ConfigName: args.Name, DisableMemoryLimit: args.DisableMemoryLimit}); err != nil {
++			return err
++		}
++	}
++	// The app owns stdin. EOF (including an app crash) triggers normal sing-tun route cleanup.
++	lostParent := make(chan struct{})
++	go func() { io.Copy(io.Discard, os.Stdin); close(lostParent) }()
++	signals := make(chan os.Signal, 1)
++	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
++	defer signal.Stop(signals)
++	fmt.Println("HC_ROOT_READY")
++	select {
++	case <-lostParent:
++	case <-signals:
++	}
++	// Bound graceful shutdown even if a native transport never returns.
++	time.AfterFunc(10*time.Second, func() { os.Exit(1) })
++	_, err = hcore.Stop()
++	return err
++}
++func main() {
++	if err := run(); err != nil {
++		fmt.Fprintln(os.Stderr, err)
++		os.Exit(1)
++	}
++}
+diff --git a/cmd/cmd_sing_run.go b/cmd/cmd_sing_run.go
+index 55b4ac64f25702116f86dcd4ca9ec297dff5ba05..635637bf9fef228936cfe8b380d5de5844205e8a 100644
+--- a/cmd/cmd_sing_run.go
++++ b/cmd/cmd_sing_run.go
+@@ -109,6 +109,29 @@ func readConfig() ([]*OptionsEntry, error) {
+ }
+ 
+ func readConfigAndMerge() (option.Options, error) {
++	options, err := mergedRawConfig()
++	if err != nil {
++		return option.Options{}, err
++	}
++	// The panel's empty Tor preset uses the local Tor SOCKS service. Never
++	// execute a program specified by a profile or silently route directly.
++	for i := range options.Outbounds {
++		out := &options.Outbounds[i]
++		tor, ok := out.Options.(*option.TorOutboundOptions)
++		if !ok || out.Type != C.TypeTor {
++			continue
++		}
++		if tor.ExecutablePath != "" || tor.DataDirectory != "" || len(tor.ExtraArgs) > 0 || len(tor.Options) > 0 || tor.Detour.Tag != "" {
++			return option.Options{}, E.New("Tor requires a local SOCKS service, executable and torrc options are refused")
++		}
++		out.Type = C.TypeSOCKS
++		out.Options = &option.SOCKSOutboundOptions{DialerOptions: tor.DialerOptions, Version: "5", ServerOptions: option.ServerOptions{Server: "127.0.0.1", ServerPort: 9050}}
++		log.Warn("Tor outbound ", out.Tag, " requires a running local Tor SOCKS service at 127.0.0.1:9050")
++	}
++	return options, nil
++}
++
++func mergedRawConfig() (option.Options, error) {
+ 	optionsList, err := readConfig()
+ 	if err != nil {
+ 		return option.Options{}, err
+diff --git a/cmd/cmd_version.go b/cmd/cmd_version.go
+index 3f4a1beb844b9d4a8d41ac487ae31d20fe4c0721..0817471a3c8f532c93a9e2e1a68aac8f1e24e4d6 100644
+--- a/cmd/cmd_version.go
++++ b/cmd/cmd_version.go
+@@ -13,11 +13,13 @@ import (
+ 
+ var commandVersion = &cobra.Command{
+ 	Use:   "version",
+-	Short: "Print current version of hiddify-core",
++	Short: "Print current version of VetrOFF-Core",
+ 	Run:   printVersion,
+ 	Args:  cobra.NoArgs,
+ }
+ 
++// Set by the release build from the same source lock as the manifest.
++var singBoxRevision string
+ var nameOnly bool
+ 
+ func init() {
+@@ -27,10 +29,16 @@ func init() {
+ 
+ func printVersion(cmd *cobra.Command, args []string) {
+ 	if nameOnly {
+-		os.Stdout.WriteString(C.Version + "\n")
++		os.Stdout.WriteString(HC.Version + "\n")
+ 		return
+ 	}
+-	version := "hiddify-core version " + HC.Version + " hiddify-sing-box version " + C.Version + "\n\n"
++	version := "VetrOFF-Core " + HC.Version + "\n"
++	if singBoxRevision != "" {
++		version += "Hiddify sing-box v5 " + singBoxRevision + "\n"
++	} else if C.Version != "" && C.Version != "unknown" {
++		version += "Hiddify sing-box version " + C.Version + "\n"
++	}
++	version += "\n"
+ 	version += "Environment: " + runtime.Version() + " " + runtime.GOOS + "/" + runtime.GOARCH + "\n"
+ 
+ 	var tags string
+diff --git a/cmd/cmd_xui_check.go b/cmd/cmd_xui_check.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..f88be2052b96664955c5cd6957f9fed506064819
+--- /dev/null
++++ b/cmd/cmd_xui_check.go
+@@ -0,0 +1,24 @@
++package cmd
++
++import (
++	"fmt"
++
++	"github.com/spf13/cobra"
++)
++
++func init() {
++	command := &cobra.Command{
++		Use:   "check",
++		Short: "Validate raw server configuration without starting listeners",
++		Args:  cobra.NoArgs,
++		RunE: func(cmd *cobra.Command, args []string) error {
++			if len(configPaths) == 0 && len(configDirectories) == 0 {
++				return fmt.Errorf("check requires --config or --config-directory")
++			}
++			return check()
++		},
++	}
++	command.Flags().StringArrayVarP(&configPaths, "config", "c", nil, "set configuration file path")
++	command.Flags().StringArrayVarP(&configDirectories, "config-directory", "C", nil, "set configuration directory path")
++	mainCommand.AddCommand(command)
++}

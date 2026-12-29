@@ -1,0 +1,14 @@
+diff --git a/common/buf/multi_buffer.go b/common/buf/multi_buffer.go
+index a5cc38bcaf103d28f819dbb9860307f8ec129b41..1fe0034047cd5bb66e6fa5cc67f1fdb8798ab46a 100644
+--- a/common/buf/multi_buffer.go
++++ b/common/buf/multi_buffer.go
+@@ -251,7 +251,8 @@ func (mb MultiBuffer) Len() int32 {
+ // IsEmpty returns true if the MultiBuffer has no content.
+ func (mb MultiBuffer) IsEmpty() bool {
+ 	for _, b := range mb {
+-		if !b.IsEmpty() {
++		// An addressed UDP datagram is a complete packet even with a zero-length payload.
++		if b != nil && (b.UDP != nil || !b.IsEmpty()) {
+ 			return false
+ 		}
+ 	}

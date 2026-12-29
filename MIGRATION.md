@@ -1,56 +1,58 @@
-# VetrOFF-Core 0.1.1 migration
+# VetrOFF-Core 0.1.3
 
-The stable 0.1.0 release remains unchanged until compatibility checks pass.
-The full desktop CLI defaults to Naive outbound; Linux/Windows packages include
-the matching Cronet shared library and SHA-256 manifest. macOS uses native CGO
-and the static Cronet dependency. Keep the executable and shared library together.
-The legacy no-Naive build is explicitly available with VETROFF_NAIVE=0.
+The release tracks the official Hiddify branches independently. The following
+commits were checked on 29 December 2026.
 
-Upstream verification resolves official Core main, sing-box v5, and ray2sing
-main independently. The locked build uses the three Git submodule revisions and
-verifies the resulting source trees after applying the local patch series.
+| Source | Revision |
+| --- | --- |
+| hiddify-core main | 976874eb9a0d |
+| hiddify-sing-box v5 | 978bb3d295b8 |
+| ray2sing main | 1e1eae591d54 |
+| nested sing-vmess | 3206fca7d113 |
+| Hiddify Xray fork | 03dfb66a3b4f |
 
-| Component | Upstream head checked | Result |
-| --- | --- | --- |
-| Hiddify Core main | `b5a0e200a2d7` | Matches the pinned source. |
-| Hiddify sing-box v5 | `b11238d229fe` | The rebased overlay and OpenVPN repair are included. |
-| ray2sing main | `a722bf1b184d` | Matches the pinned source. |
+This update includes upstream DNS tunnel fixes, browser-based sign-in support
+in the core API and bounded QUIC uploads for iOS VPNs.
 
-The sing-box upstream Git links require `hiddify/sing` at
-`39d22feb8337617eeb1fb7df5c59cd10b27ebc2a` and `hiddify/soar` at
-`d7c81ce7dff97a295a90f9b61d9ef91bb903633a`. Both configured remotes returned
-`upload-pack: not our ref`. The compatibility overlay pins `sing` at
-`b40ea077780d` and `soar` at `e18587bc9fb6` and adds the Soar Abort
-backport. Build provenance records the effective dependencies. The latest
-changes in the three personal forks relative to
-their audited snapshots touch only CI in Core and sing-box. ray2sing has no
-new changes. This comparison checks changes since the audited snapshots.
+Build with Go 1.27.5. VetroffProxy is pinned to v0.1.7. The upstream sing,
+Soar and MasterDnsVPN revisions now provide the required fixes. The build
+verifies the effective source trees and records each nested dependency.
 
-The Core dependency patch brings chi, CEL, and Go crypto to the minimum
-versions required by the 3x-ui panel. The module checksums and patched Core
-tree are pinned with the candidate.
+## Deployment
 
-The build workflow tests Naive HTTP/2 and HTTP/3 from the extracted Linux
-release archive. The native artifacts contain the Android AAR, Apple
-frameworks, Linux and Windows libraries, and OpenWrt IPK and APK packages.
-Each native archive has a SHA-256 checksum and includes both source locks.
-The OpenWrt APK is an OpenWrt router package. Android applications consume
-the AAR through a client build.
+- Back up the current binary, panel database, configuration and cache.
+  Run the new binary with the check command and the active configuration
+  before restarting the service. Keep the previous binary and its matching
+  Cronet library together for rollback.
+- The full Linux and Windows CLI bundles include Cronet and SHA-256 manifests.
+  macOS links Cronet statically. Set VETROFF_NAIVE=0 for a CLI without Naive.
+- For raw CLI configurations the empty Tor preset requires a separately managed
+  Tor SOCKS5 listener on 127.0.0.1 port 9050. The CLI refuses executable paths,
+  arguments, custom torrc settings and external data directories.
+- Android now uses the sing-ffi AAR (arm64-v8a, API 24+) and a separate root
+  companion. The iOS and macOS archives include Swift packages named HiddifyCore
+  and HiddifyTunnelCore containing XCFrameworks. Clients built against the old
+  gomobile API need updated bindings. OpenWrt IPK and APK files are router
+  packages.
+- The separate Adaptive Connect workflow builds the two pinned experimental
+  clients with a gomobile bridge in a disposable copy of the same core. It
+  translates platform callbacks, TUN options and DNS responses. This bridge
+  is excluded from all stable SDKs.
+- Monitoring accepts both `ipinfo_url` and the previous `ip_info_url` field.
+  New configurations use `ipinfo_url`. Reverse VLESS retains addressed UDP
+  datagrams with an empty payload.
+- The legacy WARP conversion is included in the verified sing-box tree.
+  Existing explicit cache preferences retain their value.
 
-Before publishing 0.1.1, verify the build matrix, traffic tests, and the panel
-and client migration and rollback paths.
-
-## 0.1.2: legacy WARP configuration compatibility
+## Legacy WARP configuration compatibility since 0.1.2
 
 Legacy MASQUE outbounds with an explicit non-null profile and no enrolled device
 are converted in memory to WARP endpoints in MASQUE mode. No user file is
 rewritten. Tags, default route, registration credentials, detours, cache identity,
-MTU, TLS and transport options are retained. Explicit vhttp takes precedence;
-otherwise use_http2 true maps to h2 and false/absent maps to auto. Device-based
+MTU, TLS and transport options are retained. Explicit vhttp takes precedence.
+Otherwise use_http2 true maps to h2 and false/absent maps to auto. Device-based
 MASQUE remains unchanged. A missing profile still requires an enrolled device.
 The old cache opt-out maps to the global store_warp_config if no explicit new
 policy exists. The existing profile pool handles supported historical cache entries.
-Back up the panel database, configuration and cache before upgrading; live
+Back up the panel database, configuration and cache before upgrading. Live
 registration and production cache reuse still require verification.
-The additional patch is recorded in the prepared-source tree lock. CI tests both
-WARP schemas and the panel WireGuard translation.

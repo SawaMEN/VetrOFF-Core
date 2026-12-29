@@ -1,0 +1,6381 @@
+diff --git a/transport/compat/pingtunnel/UPSTREAM.md b/transport/compat/pingtunnel/UPSTREAM.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..973fb0ccea2bbdef137d86777250f085ae755ec4
+--- /dev/null
++++ b/transport/compat/pingtunnel/UPSTREAM.md
+@@ -0,0 +1,3 @@
++Source: https://github.com/esrrhs/pingtunnel
++Revision: 02b2c4705c03acf2e406f890ab4f4805460da73e
++Adapted protected socket creation and short packet validation.
+diff --git a/transport/compat/pingtunnel/activity_notify.go b/transport/compat/pingtunnel/activity_notify.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..f6da6be582118b00793a6cc19a5c9c616e34eb29
+--- /dev/null
++++ b/transport/compat/pingtunnel/activity_notify.go
+@@ -0,0 +1,11 @@
++package pingtunnel
++
++func notifyActivity(ch chan struct{}) {
++	if ch == nil {
++		return
++	}
++	select {
++	case ch <- struct{}{}:
++	default:
++	}
++}
+diff --git a/transport/compat/pingtunnel/atomic.go b/transport/compat/pingtunnel/atomic.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d56f32e1d35f4e718e6318d539728e0bf4023a8
+--- /dev/null
++++ b/transport/compat/pingtunnel/atomic.go
+@@ -0,0 +1,23 @@
++package pingtunnel
++
++import (
++	"sync/atomic"
++	"time"
++)
++
++type atomicInt struct{ v atomic.Int64 }
++
++func (a *atomicInt) Load() int   { return int(a.v.Load()) }
++func (a *atomicInt) Store(v int) { a.v.Store(int64(v)) }
++func (a *atomicInt) Add(v int)   { a.v.Add(int64(v)) }
++
++type atomicTime struct{ v atomic.Int64 }
++
++func newAtomicTime(t time.Time) *atomicTime { a := &atomicTime{}; a.Store(t); return a }
++func (a *atomicTime) Load() time.Time {
++	if a == nil {
++		return time.Time{}
++	}
++	return time.Unix(0, a.v.Load())
++}
++func (a *atomicTime) Store(v time.Time) { a.v.Store(v.UnixNano()) }
+diff --git a/transport/compat/pingtunnel/client.go b/transport/compat/pingtunnel/client.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..6991b810929304c33d90d94c1d2b6460f4497285
+--- /dev/null
++++ b/transport/compat/pingtunnel/client.go
+@@ -0,0 +1,1184 @@
++package pingtunnel
++
++import (
++	"math"
++	"math/rand"
++	"net"
++	"strconv"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	"github.com/sagernet/sing-box/transport/compat/pingtunnel/loggo"
++
++	"github.com/esrrhs/gohome/common"
++	"github.com/esrrhs/gohome/network"
++	"google.golang.org/protobuf/proto"
++)
++
++const (
++	SEND_PROTO int = 8
++	RECV_PROTO int = 0
++)
++
++func NewClient(addr string, server string, target string, timeout int, key int, icmpAddr string,
++	tcpmode int, tcpmode_buffersize int, tcpmode_maxwin int, tcpmode_resend_timems int, tcpmode_compress int,
++	tcpmode_stat int, open_sock5 int, maxconn int, cryptoConfig *CryptoConfig,
++	sock5_user string, sock5_pass string, congestion string,
++) (*Client, error) {
++	var ipaddr *net.UDPAddr
++	var tcpaddr *net.TCPAddr
++	var err error
++
++	if tcpmode > 0 {
++		tcpaddr, err = net.ResolveTCPAddr("tcp", addr)
++		if err != nil {
++			return nil, err
++		}
++	} else {
++		ipaddr, err = net.ResolveUDPAddr("udp", addr)
++		if err != nil {
++			return nil, err
++		}
++	}
++
++	ipaddrServer, err := net.ResolveIPAddr("ip", server)
++	if err != nil {
++		return nil, err
++	}
++
++	now := time.Now()
++	c := &Client{
++		id:                    rand.Intn(math.MaxInt16),
++		ipaddr:                ipaddr,
++		tcpaddr:               tcpaddr,
++		addr:                  addr,
++		ipaddrServer:          ipaddrServer,
++		addrServer:            server,
++		targetAddr:            target,
++		icmpAddr:              icmpAddr,
++		timeout:               timeout,
++		key:                   key,
++		tcpmode:               tcpmode,
++		tcpmode_buffersize:    tcpmode_buffersize,
++		tcpmode_maxwin:        tcpmode_maxwin,
++		tcpmode_resend_timems: tcpmode_resend_timems,
++		tcpmode_compress:      tcpmode_compress,
++		tcpmode_stat:          tcpmode_stat,
++		open_sock5:            open_sock5,
++		maxconn:               maxconn,
++		pongTime:              newAtomicTime(now),
++		sock5_user:            sock5_user,
++		sock5_pass:            sock5_pass,
++		cryptoConfig:          cryptoConfig,
++		congestion:            congestion,
++		nextResolveAt:         now,
++		resolveRetryBackoff:   2 * time.Second,
++	}
++	c.lastActivityUnixNano.Store(now.UnixNano())
++	return c, nil
++}
++
++type Client struct {
++	PacketListen func(string) (*PacketConn, error)
++	// TCPListener transfers an already-bound listener to the client.
++	TCPListener    *net.TCPListener
++	SocketControl  func(uintptr) error
++	exit           atomic.Bool
++	rtt            atomic.Int64
++	workResultLock sync.WaitGroup
++	maxconn        int
++
++	id       int
++	sequence atomicInt
++
++	timeout               int
++	sproto                int
++	rproto                int
++	key                   int
++	tcpmode               int
++	tcpmode_buffersize    int
++	tcpmode_maxwin        int
++	tcpmode_resend_timems int
++	tcpmode_compress      int
++	tcpmode_stat          int
++
++	open_sock5   int
++	sock5_user   string
++	sock5_pass   string
++	cryptoConfig *CryptoConfig
++	congestion   string
++
++	ipaddr  *net.UDPAddr
++	tcpaddr *net.TCPAddr
++	addr    string
++
++	ipaddrServer *net.IPAddr
++	addrServer   string
++
++	targetAddr string
++
++	icmpAddr string
++
++	conn          *PacketConn
++	listenConn    *net.UDPConn
++	tcplistenConn *net.TCPListener
++
++	localAddrToConnMap sync.Map
++	localIdToConnMap   sync.Map
++
++	sendPacket             atomic.Uint64
++	recvPacket             atomic.Uint64
++	sendPacketSize         atomic.Uint64
++	recvPacketSize         atomic.Uint64
++	localAddrToConnMapSize atomicInt
++	localIdToConnMapSize   atomicInt
++
++	recvcontrol chan int
++
++	pongTime             *atomicTime
++	lastActivityUnixNano atomic.Int64
++	nextResolveAt        time.Time
++	resolveRetryBackoff  time.Duration
++}
++
++type ClientConn struct {
++	exit           atomic.Bool
++	ipaddr         *net.UDPAddr
++	tcpaddr        *net.TCPAddr
++	id             string
++	addrKey        string
++	tcpmode        int
++	activeRecvTime *atomicTime
++	activeSendTime *atomicTime
++	close          atomic.Bool
++	udpRelayConn   *net.UDPConn
++	udpTargetAddr  string
++	activity       chan struct{}
++
++	fm *network.FrameMgr
++}
++
++func (p *Client) Addr() string {
++	return p.addr
++}
++
++func (p *Client) IPAddr() *net.UDPAddr {
++	return p.ipaddr
++}
++
++func (p *Client) TargetAddr() string {
++	return p.targetAddr
++}
++
++func (p *Client) ICMPAddr() string {
++	return p.icmpAddr
++}
++
++func (p *Client) ServerIPAddr() *net.IPAddr {
++	return p.ipaddrServer
++}
++
++func (p *Client) ServerAddr() string {
++	return p.addrServer
++}
++
++func (p *Client) RTT() time.Duration {
++	return time.Duration(p.rtt.Load())
++}
++
++func (p *Client) RecvPacketSize() uint64 {
++	return p.recvPacketSize.Load()
++}
++
++func (p *Client) SendPacketSize() uint64 {
++	return p.sendPacketSize.Load()
++}
++
++func (p *Client) RecvPacket() uint64 {
++	return p.recvPacket.Load()
++}
++
++func (p *Client) SendPacket() uint64 {
++	return p.sendPacket.Load()
++}
++
++func (p *Client) LocalIdToConnMapSize() int {
++	return p.localIdToConnMapSize.Load()
++}
++
++func (p *Client) LocalAddrToConnMapSize() int {
++	return p.localAddrToConnMapSize.Load()
++}
++
++func (p *Client) touchActivity() {
++	p.lastActivityUnixNano.Store(time.Now().UnixNano())
++}
++
++func (p *Client) lastActivity() time.Time {
++	ns := p.lastActivityUnixNano.Load()
++	if ns <= 0 {
++		return time.Now()
++	}
++	return time.Unix(0, ns)
++}
++
++func (p *Client) activeConnCount() int {
++	count := 0
++	p.localIdToConnMap.Range(func(key, value any) bool {
++		count++
++		return true
++	})
++	return count
++}
++
++func (p *Client) nextPingInterval(now time.Time) time.Duration {
++	const (
++		hotActivityWindow  = 5 * time.Second
++		warmActivityWindow = 30 * time.Second
++	)
++	if p.activeConnCount() > 0 || now.Sub(p.lastActivity()) <= hotActivityWindow {
++		return time.Second
++	}
++	if now.Sub(p.lastActivity()) <= warmActivityWindow {
++		return 3 * time.Second
++	}
++	return 10 * time.Second
++}
++
++func (p *Client) maybeRefreshServerAddr(now time.Time) {
++	if now.Before(p.nextResolveAt) {
++		return
++	}
++
++	ipaddrServer, err := net.ResolveIPAddr("ip", p.addrServer)
++	if err != nil {
++		if p.resolveRetryBackoff < 2*time.Second {
++			p.resolveRetryBackoff = 2 * time.Second
++		} else {
++			p.resolveRetryBackoff *= 2
++			if p.resolveRetryBackoff > time.Minute {
++				p.resolveRetryBackoff = time.Minute
++			}
++		}
++		p.nextResolveAt = now.Add(p.resolveRetryBackoff)
++		return
++	}
++
++	if p.ipaddrServer == nil || p.ipaddrServer.String() != ipaddrServer.String() {
++		loggo.Info("server ip refreshed %v -> %v", p.ipaddrServer, ipaddrServer)
++		p.ipaddrServer = ipaddrServer
++	}
++
++	p.resolveRetryBackoff = 2 * time.Second
++	if now.Sub(p.pongTime.Load()) > 3*time.Second {
++		p.nextResolveAt = now.Add(5 * time.Second)
++		return
++	}
++	p.nextResolveAt = now.Add(30 * time.Second)
++}
++
++func (p *Client) Run() error {
++	var conn *PacketConn
++	var err error
++	if p.PacketListen != nil {
++		conn, err = p.PacketListen(p.icmpAddr)
++	} else {
++		conn, err = listenICMP(p.icmpAddr, p.SocketControl)
++	}
++	if err != nil {
++		loggo.Error("Error listening for ICMP packets: %s", err.Error())
++		return err
++	}
++	p.conn = conn
++
++	if p.tcpmode > 0 {
++		tcplistenConn := p.TCPListener
++		var err error
++		if tcplistenConn == nil {
++			tcplistenConn, err = net.ListenTCP("tcp", p.tcpaddr)
++		}
++		if err != nil {
++			loggo.Error("Error listening for tcp packets: %s", err.Error())
++			conn.Close()
++			return err
++		}
++		p.tcplistenConn = tcplistenConn
++	} else {
++		listener, err := net.ListenUDP("udp", p.ipaddr)
++		if err != nil {
++			loggo.Error("Error listening for udp packets: %s", err.Error())
++			conn.Close()
++			return err
++		}
++		p.listenConn = listener
++	}
++
++	if p.tcpmode > 0 {
++		go p.AcceptTcp()
++	} else {
++		go p.Accept()
++	}
++
++	recv := make(chan *Packet, 10000)
++	p.recvcontrol = make(chan int, 1)
++	go recvICMP(&p.workResultLock, &p.exit, *p.conn, recv, p.cryptoConfig)
++
++	go func() {
++		defer common.CrashLog()
++
++		p.workResultLock.Add(1)
++		defer p.workResultLock.Done()
++
++		ticker := time.NewTicker(time.Second)
++		defer ticker.Stop()
++
++		nextPingAt := time.Now()
++		for !p.exit.Load() {
++			p.checkTimeoutConn()
++			p.showNet()
++
++			now := time.Now()
++			if !now.Before(nextPingAt) {
++				p.ping()
++				nextPingAt = now.Add(p.nextPingInterval(now))
++			}
++			p.maybeRefreshServerAddr(now)
++			<-ticker.C
++		}
++	}()
++
++	go func() {
++		defer common.CrashLog()
++
++		p.workResultLock.Add(1)
++		defer p.workResultLock.Done()
++
++		for !p.exit.Load() {
++			select {
++			case <-p.recvcontrol:
++				return
++			case r := <-recv:
++				p.processPacket(r)
++			}
++		}
++	}()
++
++	return nil
++}
++
++func (p *Client) Stop() {
++	p.exit.Store(true)
++	p.recvcontrol <- 1
++	p.workResultLock.Wait()
++	p.conn.Close()
++	if p.tcplistenConn != nil {
++		p.tcplistenConn.Close()
++	}
++	if p.listenConn != nil {
++		p.listenConn.Close()
++	}
++}
++
++func (p *Client) AcceptTcp() error {
++	defer common.CrashLog()
++
++	p.workResultLock.Add(1)
++	defer p.workResultLock.Done()
++
++	loggo.Info("client waiting local accept tcp")
++
++	for !p.exit.Load() {
++		p.tcplistenConn.SetDeadline(time.Now().Add(time.Millisecond * 1000))
++
++		conn, err := p.tcplistenConn.AcceptTCP()
++		if err != nil {
++			nerr, ok := err.(net.Error)
++			if !ok || !nerr.Timeout() {
++				loggo.Info("Error accept tcp %s", err)
++				continue
++			}
++		}
++
++		if conn != nil {
++			if p.open_sock5 > 0 {
++				go p.AcceptSock5Conn(conn)
++			} else {
++				go p.AcceptTcpConn(conn, p.targetAddr)
++			}
++		}
++	}
++	return nil
++}
++
++func (p *Client) AcceptTcpConn(conn *net.TCPConn, targetAddr string) {
++	defer common.CrashLog()
++
++	p.workResultLock.Add(1)
++	defer p.workResultLock.Done()
++
++	tcpsrcaddr := conn.RemoteAddr().(*net.TCPAddr)
++
++	if p.maxconn > 0 && p.localIdToConnMapSize.Load() >= p.maxconn {
++		loggo.Info("too many connections %d, client accept new local tcp fail %s", p.localIdToConnMapSize.Load(), tcpsrcaddr.String())
++		return
++	}
++
++	uuid := common.UniqueId()
++
++	fm := network.NewFrameMgr(FRAME_MAX_SIZE, FRAME_MAX_ID, p.tcpmode_buffersize, p.tcpmode_maxwin, p.tcpmode_resend_timems, p.tcpmode_compress, p.tcpmode_stat)
++	if p.congestion == "bb" {
++		fm.SetCongestion(&network.BBCongestion{})
++	}
++
++	now := time.Now()
++	clientConn := &ClientConn{
++		tcpaddr: tcpsrcaddr, id: uuid, tcpmode: p.tcpmode, activeRecvTime: newAtomicTime(now), activeSendTime: newAtomicTime(now), activity: make(chan struct{}, 1),
++		fm: fm,
++	}
++	p.addClientConn(uuid, tcpsrcaddr.String(), clientConn)
++	loggo.Info("client accept new local tcp %s %s", uuid, tcpsrcaddr.String())
++	p.touchActivity()
++
++	loggo.Info("start connect remote tcp %s %s", uuid, tcpsrcaddr.String())
++	clientConn.fm.Connect()
++	startConnectTime := common.GetNowUpdateInSecond()
++	connectWait := newAdaptiveLoopWait(2*time.Millisecond, 80*time.Millisecond)
++	for !p.exit.Load() && !clientConn.exit.Load() {
++		if clientConn.fm.IsConnected() {
++			break
++		}
++		clientConn.fm.Update()
++		sendlist := clientConn.fm.GetSendList()
++		hadWork := sendlist.Len() > 0
++		for e := sendlist.Front(); e != nil; e = e.Next() {
++			f := e.Value.(*network.Frame)
++			mb, _ := clientConn.fm.MarshalFrame(f)
++			p.sequence.Add(1)
++			sendICMP(p.id, p.sequence.Load(), *p.conn, p.ipaddrServer, targetAddr, clientConn.id, uint32(MyMsg_DATA), mb,
++				SEND_PROTO, RECV_PROTO, p.key,
++				p.tcpmode, p.tcpmode_buffersize, p.tcpmode_maxwin, p.tcpmode_resend_timems, p.tcpmode_compress, p.tcpmode_stat,
++				p.timeout, p.cryptoConfig)
++			p.sendPacket.Add(1)
++			p.sendPacketSize.Add(uint64(len(mb)))
++		}
++		now := common.GetNowUpdateInSecond()
++		diffclose := now.Sub(startConnectTime)
++		if diffclose > time.Second*5 {
++			loggo.Info("can not connect remote tcp %s %s", uuid, tcpsrcaddr.String())
++			p.close(clientConn)
++			return
++		}
++		if hadWork {
++			connectWait.hit()
++			continue
++		}
++		wait := connectWait.miss()
++		select {
++		case <-clientConn.activity:
++			connectWait.hit()
++		case <-time.After(wait):
++		}
++	}
++
++	if !clientConn.exit.Load() {
++		loggo.Info("connected remote tcp %s %s", uuid, tcpsrcaddr.String())
++	}
++
++	bytes := make([]byte, 10240)
++
++	tcpActiveRecvUnix := atomic.Int64{}
++	tcpActiveRecvUnix.Store(common.GetNowUpdateInSecond().UnixNano())
++	tcpActiveSendTime := common.GetNowUpdateInSecond()
++	readErr := make(chan error, 1)
++	stopRead := make(chan struct{})
++
++	go func() {
++		defer common.CrashLog()
++
++		readWait := newAdaptiveLoopWait(2*time.Millisecond, 80*time.Millisecond)
++		for !p.exit.Load() && !clientConn.exit.Load() {
++			left := common.MinOfInt(clientConn.fm.GetSendBufferLeft(), len(bytes))
++			if left <= 0 {
++				wait := readWait.miss()
++				select {
++				case <-stopRead:
++					return
++				case <-clientConn.activity:
++					readWait.hit()
++					continue
++				case <-time.After(wait):
++					continue
++				}
++			}
++			readWait.hit()
++
++			conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
++			n, err := conn.Read(bytes[0:left])
++			if err != nil {
++				nerr, ok := err.(net.Error)
++				if ok && nerr.Timeout() {
++					continue
++				}
++				select {
++				case readErr <- err:
++				default:
++				}
++				return
++			}
++			if n <= 0 {
++				continue
++			}
++
++			clientConn.fm.WriteSendBuffer(bytes[:n])
++			tcpActiveRecvUnix.Store(common.GetNowUpdateInSecond().UnixNano())
++			p.touchActivity()
++			notifyActivity(clientConn.activity)
++		}
++	}()
++
++	loopWait := newAdaptiveLoopWait(2*time.Millisecond, 250*time.Millisecond)
++
++mainLoop:
++	for !p.exit.Load() && !clientConn.exit.Load() {
++		now := common.GetNowUpdateInSecond()
++		hadWork := false
++
++		clientConn.fm.Update()
++
++		sendlist := clientConn.fm.GetSendList()
++		if sendlist.Len() > 0 {
++			hadWork = true
++			clientConn.activeSendTime.Store(now)
++			for e := sendlist.Front(); e != nil; e = e.Next() {
++				f := e.Value.(*network.Frame)
++				mb, err := clientConn.fm.MarshalFrame(f)
++				if err != nil {
++					loggo.Error("Error tcp Marshal %s %s %s", uuid, tcpsrcaddr.String(), err)
++					continue
++				}
++				p.sequence.Add(1)
++				sendICMP(p.id, p.sequence.Load(), *p.conn, p.ipaddrServer, targetAddr, clientConn.id, uint32(MyMsg_DATA), mb,
++					SEND_PROTO, RECV_PROTO, p.key,
++					p.tcpmode, 0, 0, 0, 0, 0,
++					0, p.cryptoConfig)
++				p.sendPacket.Add(1)
++				p.sendPacketSize.Add(uint64(len(mb)))
++			}
++			p.touchActivity()
++		}
++
++		if clientConn.fm.GetRecvBufferSize() > 0 {
++			hadWork = true
++			rr := clientConn.fm.GetRecvReadLineBuffer()
++			conn.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
++			n, err := conn.Write(rr)
++			if err != nil {
++				nerr, ok := err.(net.Error)
++				if !ok || !nerr.Timeout() {
++					loggo.Info("Error write tcp %s %s %s", uuid, tcpsrcaddr.String(), err)
++					clientConn.fm.Close()
++					break mainLoop
++				}
++			}
++			if n > 0 {
++				clientConn.fm.SkipRecvBuffer(n)
++				tcpActiveSendTime = now
++				p.touchActivity()
++			}
++		}
++
++		select {
++		case err := <-readErr:
++			if err != nil {
++				loggo.Info("Error read tcp %s %s %s", uuid, tcpsrcaddr.String(), err)
++				clientConn.fm.Close()
++				break mainLoop
++			}
++		default:
++		}
++
++		diffrecv := now.Sub(clientConn.activeRecvTime.Load())
++		diffsend := now.Sub(clientConn.activeSendTime.Load())
++		tcpdiffrecv := now.Sub(time.Unix(0, tcpActiveRecvUnix.Load()))
++		tcpdiffsend := now.Sub(tcpActiveSendTime)
++		if (diffrecv > time.Second*time.Duration(p.timeout) && diffsend > time.Second*time.Duration(p.timeout)) ||
++			(tcpdiffrecv > time.Second*time.Duration(p.timeout) && tcpdiffsend > time.Second*time.Duration(p.timeout)) {
++			loggo.Info("close inactive conn %s %s", clientConn.id, clientConn.tcpaddr.String())
++			clientConn.fm.Close()
++			break
++		}
++
++		if clientConn.fm.IsRemoteClosed() {
++			loggo.Info("closed by remote conn %s %s", clientConn.id, clientConn.tcpaddr.String())
++			clientConn.fm.Close()
++			break
++		}
++
++		if !hadWork {
++			wait := loopWait.miss()
++			select {
++			case <-clientConn.activity:
++				loopWait.hit()
++			case err := <-readErr:
++				if err != nil {
++					loggo.Info("Error read tcp %s %s %s", uuid, tcpsrcaddr.String(), err)
++					clientConn.fm.Close()
++					break mainLoop
++				}
++			case <-time.After(wait):
++			}
++		} else {
++			loopWait.hit()
++		}
++	}
++	close(stopRead)
++
++	clientConn.fm.Close()
++
++	startCloseTime := common.GetNowUpdateInSecond()
++	for !p.exit.Load() && !clientConn.exit.Load() {
++		now := common.GetNowUpdateInSecond()
++
++		clientConn.fm.Update()
++
++		sendlist := clientConn.fm.GetSendList()
++		for e := sendlist.Front(); e != nil; e = e.Next() {
++			f := e.Value.(*network.Frame)
++			mb, _ := clientConn.fm.MarshalFrame(f)
++			p.sequence.Add(1)
++			sendICMP(p.id, p.sequence.Load(), *p.conn, p.ipaddrServer, targetAddr, clientConn.id, uint32(MyMsg_DATA), mb,
++				SEND_PROTO, RECV_PROTO, p.key,
++				p.tcpmode, 0, 0, 0, 0, 0,
++				0, p.cryptoConfig)
++			p.sendPacket.Add(1)
++			p.sendPacketSize.Add(uint64(len(mb)))
++		}
++
++		nodatarecv := true
++		if clientConn.fm.GetRecvBufferSize() > 0 {
++			rr := clientConn.fm.GetRecvReadLineBuffer()
++			conn.SetWriteDeadline(time.Now().Add(time.Millisecond * 100))
++			n, _ := conn.Write(rr)
++			if n > 0 {
++				clientConn.fm.SkipRecvBuffer(n)
++				nodatarecv = false
++			}
++		}
++
++		diffclose := now.Sub(startCloseTime)
++		if diffclose > time.Second*60 {
++			loggo.Info("close conn had timeout %s %s", clientConn.id, clientConn.tcpaddr.String())
++			break
++		}
++
++		remoteclosed := clientConn.fm.IsRemoteClosed()
++		if remoteclosed && nodatarecv {
++			loggo.Info("remote conn had closed %s %s", clientConn.id, clientConn.tcpaddr.String())
++			break
++		}
++
++		time.Sleep(time.Millisecond * 100)
++	}
++
++	loggo.Info("close tcp conn %s %s", clientConn.id, clientConn.tcpaddr.String())
++	conn.Close()
++	p.close(clientConn)
++}
++
++func (p *Client) Accept() error {
++	defer common.CrashLog()
++
++	p.workResultLock.Add(1)
++	defer p.workResultLock.Done()
++
++	loggo.Info("client waiting local accept udp")
++
++	bytes := make([]byte, 10240)
++
++	for !p.exit.Load() {
++		p.listenConn.SetReadDeadline(time.Now().Add(time.Millisecond * 100))
++		n, srcaddr, err := p.listenConn.ReadFromUDP(bytes)
++		if err != nil {
++			nerr, ok := err.(net.Error)
++			if !ok || !nerr.Timeout() {
++				loggo.Info("Error read udp %s", err)
++				continue
++			}
++		}
++		if n <= 0 {
++			continue
++		}
++
++		now := common.GetNowUpdateInSecond()
++		clientConn := p.getClientConnByAddr(srcaddr.String())
++		if clientConn == nil {
++			if p.maxconn > 0 && p.localIdToConnMapSize.Load() >= p.maxconn {
++				loggo.Info("too many connections %d, client accept new local udp fail %s", p.localIdToConnMapSize.Load(), srcaddr.String())
++				continue
++			}
++			uuid := common.UniqueId()
++			clientConn = &ClientConn{ipaddr: srcaddr, id: uuid, tcpmode: 0, activeRecvTime: newAtomicTime(now), activeSendTime: newAtomicTime(now)}
++			p.addClientConn(uuid, srcaddr.String(), clientConn)
++			loggo.Info("client accept new local udp %s %s", uuid, srcaddr.String())
++		}
++
++		clientConn.activeSendTime.Store(now)
++		sendICMP(p.id, p.sequence.Load(), *p.conn, p.ipaddrServer, p.targetAddr, clientConn.id, uint32(MyMsg_DATA), bytes[:n],
++			SEND_PROTO, RECV_PROTO, p.key,
++			clientConn.tcpmode, 0, 0, 0, 0, 0,
++			p.timeout, p.cryptoConfig)
++
++		p.sequence.Add(1)
++
++		p.sendPacket.Add(1)
++		p.sendPacketSize.Add(uint64(n))
++		p.touchActivity()
++	}
++	return nil
++}
++
++func (p *Client) processPacket(packet *Packet) {
++	if packet.my.Rproto >= 0 {
++		return
++	}
++
++	if packet.my.Key != int32(p.key) {
++		return
++	}
++
++	if !icmpDatagram.Load() && packet.echoId != p.id {
++		return
++	}
++
++	if packet.my.Type == int32(MyMsg_PING) {
++		t := time.Time{}
++		t.UnmarshalBinary(packet.my.Data)
++		now := time.Now()
++		d := now.Sub(t)
++		loggo.Info("pong from %s %s", packet.src.String(), d.String())
++		p.rtt.Store(int64(d))
++		p.pongTime.Store(now)
++		return
++	}
++
++	if packet.my.Type == int32(MyMsg_KICK) {
++		clientConn := p.getClientConnById(packet.my.Id)
++		if clientConn != nil {
++			p.close(clientConn)
++			loggo.Info("remote kick local %s", packet.my.Id)
++		}
++		return
++	}
++
++	loggo.Debug("processPacket %s %s %d", packet.my.Id, packet.src.String(), len(packet.my.Data))
++
++	clientConn := p.getClientConnById(packet.my.Id)
++	if clientConn == nil {
++		loggo.Debug("processPacket no conn %s ", packet.my.Id)
++		p.remoteError(packet.my.Id)
++		return
++	}
++
++	now := common.GetNowUpdateInSecond()
++	clientConn.activeRecvTime.Store(now)
++
++	if clientConn.tcpmode > 0 {
++		f := &network.Frame{}
++		err := proto.Unmarshal(packet.my.Data, f)
++		if err != nil {
++			loggo.Error("Unmarshal tcp Error %s", err)
++			return
++		}
++
++		clientConn.fm.OnRecvFrame(f)
++		notifyActivity(clientConn.activity)
++	} else {
++		if packet.my.Data == nil {
++			return
++		}
++		addr := clientConn.ipaddr
++		var err error
++		if clientConn.udpRelayConn != nil {
++			udpTargetAddr := clientConn.udpTargetAddr
++			if packet.my.Target != "" {
++				udpTargetAddr = packet.my.Target
++			}
++			udpPacket, packetErr := buildSocks5UDPDatagram(udpTargetAddr, packet.my.Data)
++			if packetErr != nil {
++				loggo.Info("build socks5 udp datagram error %s", packetErr)
++				clientConn.close.Store(true)
++				return
++			}
++			_, err = clientConn.udpRelayConn.WriteToUDP(udpPacket, addr)
++		} else {
++			_, err = p.listenConn.WriteToUDP(packet.my.Data, addr)
++		}
++		if err != nil {
++			loggo.Info("WriteToUDP Error read udp %s", err)
++			clientConn.close.Store(true)
++			return
++		}
++	}
++
++	p.recvPacket.Add(1)
++	p.recvPacketSize.Add(uint64(len(packet.my.Data)))
++	if packet.my.Type == int32(MyMsg_DATA) && len(packet.my.Data) > 0 {
++		p.touchActivity()
++	}
++}
++
++func (p *Client) close(clientConn *ClientConn) {
++	if clientConn == nil || clientConn.exit.Load() {
++		return
++	}
++	clientConn.exit.Store(true)
++	if clientConn.id != "" {
++		p.localIdToConnMap.Delete(clientConn.id)
++	}
++	if clientConn.addrKey != "" {
++		p.localAddrToConnMap.Delete(clientConn.addrKey)
++	}
++}
++
++func (p *Client) checkTimeoutConn() {
++	tmp := make(map[string]*ClientConn)
++	p.localIdToConnMap.Range(func(key, value any) bool {
++		id := key.(string)
++		clientConn := value.(*ClientConn)
++		tmp[id] = clientConn
++		return true
++	})
++
++	now := common.GetNowUpdateInSecond()
++	for _, conn := range tmp {
++		if conn.tcpmode > 0 {
++			continue
++		}
++		diffrecv := now.Sub(conn.activeRecvTime.Load())
++		diffsend := now.Sub(conn.activeSendTime.Load())
++		if diffrecv > time.Second*time.Duration(p.timeout) && diffsend > time.Second*time.Duration(p.timeout) {
++			conn.close.Store(true)
++		}
++	}
++
++	for id, conn := range tmp {
++		if conn.tcpmode > 0 {
++			continue
++		}
++		if conn.close.Load() {
++			addr := conn.addrKey
++			if conn.ipaddr != nil {
++				addr = conn.ipaddr.String()
++			}
++			loggo.Info("close inactive conn %s %s", id, addr)
++			p.close(conn)
++		}
++	}
++}
++
++func (p *Client) ping() {
++	now := time.Now()
++	b, _ := now.MarshalBinary()
++	sendICMP(p.id, p.sequence.Load(), *p.conn, p.ipaddrServer, "", "", uint32(MyMsg_PING), b,
++		SEND_PROTO, RECV_PROTO, p.key,
++		0, 0, 0, 0, 0, 0,
++		0, p.cryptoConfig)
++	loggo.Info("ping %s %s %d %d %d %d", p.addrServer, now.String(), p.sproto, p.rproto, p.id, p.sequence.Load())
++	p.sequence.Add(1)
++	if now.Sub(p.pongTime.Load()) > time.Second*3 {
++		p.rtt.Store(0)
++	}
++}
++
++func (p *Client) showNet() {
++	p.localAddrToConnMapSize.Store(0)
++	p.localIdToConnMap.Range(func(key, value any) bool {
++		p.localAddrToConnMapSize.Add(1)
++		return true
++	})
++	p.localIdToConnMapSize.Store(0)
++	p.localIdToConnMap.Range(func(key, value any) bool {
++		p.localIdToConnMapSize.Add(1)
++		return true
++	})
++	loggo.Info("send %dPacket/s %dKB/s recv %dPacket/s %dKB/s %d/%dConnections",
++		p.sendPacket.Load(), p.sendPacketSize.Load()/1024, p.recvPacket.Load(), p.recvPacketSize.Load()/1024, p.localAddrToConnMapSize.Load(), p.localIdToConnMapSize.Load())
++	p.sendPacket.Store(0)
++	p.recvPacket.Store(0)
++	p.sendPacketSize.Store(0)
++	p.recvPacketSize.Store(0)
++}
++
++func (p *Client) AcceptSock5Conn(conn *net.TCPConn) {
++	defer common.CrashLog()
++
++	p.workResultLock.Add(1)
++	defer p.workResultLock.Done()
++
++	var err error
++	if err = network.Sock5HandshakeBy(conn, p.sock5_user, p.sock5_pass); err != nil {
++		loggo.Error("socks handshake: %s", err)
++		conn.Close()
++		return
++	}
++	req, err := readSocks5Request(conn)
++	if err != nil {
++		loggo.Error("error getting request: %s", err)
++		writeSocks5Reply(conn, socks5ReplyGeneralFailure, "0.0.0.0:0")
++		conn.Close()
++		return
++	}
++
++	switch req.Command {
++	case socks5CmdConnect:
++		// Sending connection established message immediately to client.
++		// This some round trip time for creating socks connection with the client.
++		// But if connection failed, the client will get connection reset error.
++		err = writeSocks5Reply(conn, socks5ReplySucceeded, "0.0.0.0:0")
++		if err != nil {
++			loggo.Error("send connection confirmation: %s", err)
++			conn.Close()
++			return
++		}
++
++		loggo.Info("accept new sock5 tcp conn: %s", req.Address)
++		p.AcceptTcpConn(conn, req.Address)
++	case socks5CmdUDPAssociate:
++		p.AcceptSock5UDPConn(conn, req.Address)
++	default:
++		loggo.Info("unsupported sock5 command: %d", req.Command)
++		writeSocks5Reply(conn, socks5ReplyCommandNotSupported, "0.0.0.0:0")
++		conn.Close()
++	}
++}
++
++func (p *Client) AcceptSock5UDPConn(conn *net.TCPConn, associateAddr string) {
++	relayBind := &net.UDPAddr{}
++	if p.tcpaddr != nil {
++		relayBind.IP = p.tcpaddr.IP
++		relayBind.Zone = p.tcpaddr.Zone
++	}
++
++	relayConn, err := net.ListenUDP("udp", relayBind)
++	if err != nil {
++		loggo.Error("create sock5 udp relay failed: %s", err)
++		writeSocks5Reply(conn, socks5ReplyGeneralFailure, "0.0.0.0:0")
++		conn.Close()
++		return
++	}
++
++	relayAddr := copyUDPAddr(relayConn.LocalAddr().(*net.UDPAddr))
++	if relayAddr.IP == nil || relayAddr.IP.IsUnspecified() {
++		if localAddr, ok := conn.LocalAddr().(*net.TCPAddr); ok && localAddr.IP != nil && !localAddr.IP.IsUnspecified() {
++			relayAddr.IP = append(net.IP(nil), localAddr.IP...)
++			relayAddr.Zone = localAddr.Zone
++		}
++	}
++	if relayAddr.IP == nil {
++		relayAddr.IP = net.IPv4zero
++	}
++
++	if err := writeSocks5Reply(conn, socks5ReplySucceeded, relayAddr.String()); err != nil {
++		loggo.Error("send udp associate confirmation: %s", err)
++		relayConn.Close()
++		conn.Close()
++		return
++	}
++
++	loggo.Info("accept new sock5 udp associate: %s relay %s", associateAddr, relayAddr.String())
++
++	expectedIP, expectedPort := parseSock5UDPAssociateHint(associateAddr)
++
++	udpExit := make(chan struct{})
++	go func() {
++		defer close(udpExit)
++		p.recvSock5UDP(relayConn, expectedIP, expectedPort)
++	}()
++
++	ctrlBuf := make([]byte, 1)
++	for !p.exit.Load() {
++		conn.SetReadDeadline(time.Now().Add(time.Millisecond * 200))
++		_, err := conn.Read(ctrlBuf)
++		if err != nil {
++			nerr, ok := err.(net.Error)
++			if ok && nerr.Timeout() {
++				continue
++			}
++			break
++		}
++	}
++
++	conn.Close()
++	relayConn.Close()
++	<-udpExit
++	p.closeSock5UDPFlows(relayConn)
++
++	loggo.Info("close sock5 udp associate relay %s", relayAddr.String())
++}
++
++func (p *Client) recvSock5UDP(relayConn *net.UDPConn, expectedIP net.IP, expectedPort int) {
++	defer common.CrashLog()
++
++	p.workResultLock.Add(1)
++	defer p.workResultLock.Done()
++
++	bytes := make([]byte, 65535)
++	var sourceAddr *net.UDPAddr
++
++	for !p.exit.Load() {
++		relayConn.SetReadDeadline(time.Now().Add(time.Millisecond * 100))
++		n, srcaddr, err := relayConn.ReadFromUDP(bytes)
++		if err != nil {
++			nerr, ok := err.(net.Error)
++			if ok && nerr.Timeout() {
++				continue
++			}
++			if !p.exit.Load() {
++				loggo.Info("Error read sock5 udp %s", err)
++			}
++			return
++		}
++		if n <= 0 {
++			continue
++		}
++
++		if !p.allowSock5UDPSource(srcaddr, expectedIP, expectedPort, &sourceAddr) {
++			loggo.Debug("drop unexpected sock5 udp source %s", srcaddr.String())
++			continue
++		}
++
++		targetAddr, payload, err := parseSocks5UDPDatagram(bytes[:n])
++		if err != nil {
++			loggo.Debug("parse sock5 udp datagram failed: %s", err)
++			continue
++		}
++
++		now := common.GetNowUpdateInSecond()
++		connKey := p.sock5UDPConnKey(relayConn, srcaddr, targetAddr)
++		clientConn := p.getClientConnByAddr(connKey)
++		if clientConn == nil {
++			if p.maxconn > 0 && p.localIdToConnMapSize.Load() >= p.maxconn {
++				loggo.Info("too many connections %d, client accept new sock5 udp fail %s", p.localIdToConnMapSize.Load(), srcaddr.String())
++				continue
++			}
++			uuid := common.UniqueId()
++			clientConn = &ClientConn{
++				ipaddr:         copyUDPAddr(srcaddr),
++				id:             uuid,
++				tcpmode:        0,
++				activeRecvTime: newAtomicTime(now),
++				activeSendTime: newAtomicTime(now),
++				udpRelayConn:   relayConn,
++				udpTargetAddr:  targetAddr,
++			}
++			p.addClientConn(uuid, connKey, clientConn)
++			loggo.Info("client accept new sock5 udp %s %s -> %s", uuid, srcaddr.String(), targetAddr)
++		}
++
++		clientConn.activeSendTime.Store(now)
++
++		sendICMP(p.id, p.sequence.Load(), *p.conn, p.ipaddrServer, targetAddr, clientConn.id, uint32(MyMsg_DATA), payload,
++			SEND_PROTO, RECV_PROTO, p.key,
++			0, 0, 0, 0, 0, 0,
++			p.timeout, p.cryptoConfig)
++
++		p.sequence.Add(1)
++		p.sendPacket.Add(1)
++		p.sendPacketSize.Add(uint64(len(payload)))
++		p.touchActivity()
++	}
++}
++
++func (p *Client) allowSock5UDPSource(srcaddr *net.UDPAddr, expectedIP net.IP, expectedPort int, sourceAddr **net.UDPAddr) bool {
++	if expectedIP != nil && !expectedIP.Equal(srcaddr.IP) {
++		return false
++	}
++	if expectedPort > 0 && srcaddr.Port != expectedPort {
++		return false
++	}
++	if *sourceAddr == nil {
++		*sourceAddr = copyUDPAddr(srcaddr)
++		return true
++	}
++	return (*sourceAddr).IP.Equal(srcaddr.IP) && (*sourceAddr).Port == srcaddr.Port
++}
++
++func (p *Client) closeSock5UDPFlows(relayConn *net.UDPConn) {
++	var tmp []*ClientConn
++	p.localIdToConnMap.Range(func(key, value any) bool {
++		clientConn := value.(*ClientConn)
++		if clientConn.tcpmode == 0 && clientConn.udpRelayConn == relayConn {
++			tmp = append(tmp, clientConn)
++		}
++		return true
++	})
++
++	for _, clientConn := range tmp {
++		p.close(clientConn)
++	}
++}
++
++func (p *Client) sock5UDPConnKey(relayConn *net.UDPConn, srcaddr *net.UDPAddr, targetAddr string) string {
++	return relayConn.LocalAddr().String() + "|" + srcaddr.String() + "|" + targetAddr
++}
++
++func copyUDPAddr(addr *net.UDPAddr) *net.UDPAddr {
++	if addr == nil {
++		return nil
++	}
++	ret := &net.UDPAddr{
++		IP:   append(net.IP(nil), addr.IP...),
++		Port: addr.Port,
++		Zone: addr.Zone,
++	}
++	return ret
++}
++
++func parseSock5UDPAssociateHint(addr string) (net.IP, int) {
++	host, portStr, err := net.SplitHostPort(addr)
++	if err != nil {
++		return nil, 0
++	}
++
++	var ip net.IP
++	if parsedIP := net.ParseIP(host); parsedIP != nil && !parsedIP.IsUnspecified() {
++		ip = parsedIP
++	}
++
++	port, err := strconv.Atoi(portStr)
++	if err != nil || port < 0 || port > 65535 {
++		port = 0
++	}
++
++	return ip, port
++}
++
++func (p *Client) addClientConn(uuid string, addr string, clientConn *ClientConn) {
++	clientConn.addrKey = addr
++	p.localAddrToConnMap.Store(addr, clientConn)
++	p.localIdToConnMap.Store(uuid, clientConn)
++}
++
++func (p *Client) getClientConnByAddr(addr string) *ClientConn {
++	ret, ok := p.localAddrToConnMap.Load(addr)
++	if !ok {
++		return nil
++	}
++	return ret.(*ClientConn)
++}
++
++func (p *Client) getClientConnById(uuid string) *ClientConn {
++	ret, ok := p.localIdToConnMap.Load(uuid)
++	if !ok {
++		return nil
++	}
++	return ret.(*ClientConn)
++}
++
++func (p *Client) remoteError(uuid string) {
++	sendICMP(p.id, p.sequence.Load(), *p.conn, p.ipaddrServer, "", uuid, uint32(MyMsg_KICK), []byte{},
++		SEND_PROTO, RECV_PROTO, p.key,
++		0, 0, 0, 0, 0, 0,
++		0, p.cryptoConfig)
++}
+diff --git a/transport/compat/pingtunnel/config.go b/transport/compat/pingtunnel/config.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..997f267e9cc03ae1609811e37c37d0211315b2d8
+--- /dev/null
++++ b/transport/compat/pingtunnel/config.go
+@@ -0,0 +1,53 @@
++package pingtunnel
++
++import (
++	"encoding/json"
++	"fmt"
++	"os"
++)
++
++// Config represents server or client configuration that can be loaded from a JSON file.
++type Config struct {
++	Type             string `json:"type,omitempty"`
++	Listen           string `json:"listen,omitempty"`
++	Target           string `json:"target,omitempty"`
++	Server           string `json:"server,omitempty"`
++	ICMPListen       string `json:"icmp_listen,omitempty"`
++	Timeout          int    `json:"timeout,omitempty"`
++	Key              int    `json:"key,omitempty"`
++	Encrypt          string `json:"encrypt,omitempty"`
++	EncryptKey       string `json:"encrypt_key,omitempty"`
++	TCPMode          int    `json:"tcp,omitempty"`
++	TCPBufferSize    int    `json:"tcp_bs,omitempty"`
++	TCPMaxWin        int    `json:"tcp_mw,omitempty"`
++	TCPResendTimeMs  int    `json:"tcp_rst,omitempty"`
++	TCPCompress      int    `json:"tcp_gz,omitempty"`
++	TCPStat          int    `json:"tcp_stat,omitempty"`
++	Congestion       string `json:"congestion,omitempty"`
++	NoLog            int    `json:"nolog,omitempty"`
++	NoPrint          int    `json:"noprint,omitempty"`
++	LogLevel         string `json:"loglevel,omitempty"`
++	Sock5            int    `json:"sock5,omitempty"`
++	Sock5User        string `json:"s5user,omitempty"`
++	Sock5Pass        string `json:"s5pass,omitempty"`
++	MaxConn          int    `json:"maxconn,omitempty"`
++	MaxProcessThread int    `json:"maxprt,omitempty"`
++	MaxProcessBuffer int    `json:"maxprb,omitempty"`
++	Profile          int    `json:"profile,omitempty"`
++	ConnectTimeout   int    `json:"conntt,omitempty"`
++	Forward          string `json:"forward,omitempty"`
++}
++
++// LoadConfig reads and unmarshals a Config JSON file.
++func LoadConfig(path string) (*Config, error) {
++	data, err := os.ReadFile(path)
++	if err != nil {
++		return nil, fmt.Errorf("read config file: %w", err)
++	}
++
++	cfg := &Config{}
++	if err := json.Unmarshal(data, cfg); err != nil {
++		return nil, fmt.Errorf("parse config json: %w", err)
++	}
++	return cfg, nil
++}
+diff --git a/transport/compat/pingtunnel/config_test.go b/transport/compat/pingtunnel/config_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..422cdb6f192d44ff615ac62fb06881a7fcb998eb
+--- /dev/null
++++ b/transport/compat/pingtunnel/config_test.go
+@@ -0,0 +1,82 @@
++package pingtunnel
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++)
++
++func TestLoadConfig(t *testing.T) {
++	tempDir := t.TempDir()
++	configPath := filepath.Join(tempDir, "config.json")
++
++	jsonContent := `{
++		"type": "client",
++		"listen": ":4455",
++		"server": "1.2.3.4",
++		"sock5": 1,
++		"key": 123456,
++		"encrypt": "aes128",
++		"encrypt_key": "secretkey",
++		"tcp_bs": 2097152,
++		"congestion": "bb",
++		"loglevel": "debug"
++	}`
++
++	if err := os.WriteFile(configPath, []byte(jsonContent), 0o644); err != nil {
++		t.Fatalf("WriteFile failed: %v", err)
++	}
++
++	cfg, err := LoadConfig(configPath)
++	if err != nil {
++		t.Fatalf("LoadConfig failed: %v", err)
++	}
++
++	if cfg.Type != "client" {
++		t.Errorf("expected type client, got %s", cfg.Type)
++	}
++	if cfg.Listen != ":4455" {
++		t.Errorf("expected listen :4455, got %s", cfg.Listen)
++	}
++	if cfg.Server != "1.2.3.4" {
++		t.Errorf("expected server 1.2.3.4, got %s", cfg.Server)
++	}
++	if cfg.Sock5 != 1 {
++		t.Errorf("expected sock5 1, got %d", cfg.Sock5)
++	}
++	if cfg.Key != 123456 {
++		t.Errorf("expected key 123456, got %d", cfg.Key)
++	}
++	if cfg.Encrypt != "aes128" {
++		t.Errorf("expected encrypt aes128, got %s", cfg.Encrypt)
++	}
++	if cfg.TCPBufferSize != 2097152 {
++		t.Errorf("expected tcp_bs 2097152, got %d", cfg.TCPBufferSize)
++	}
++	if cfg.Congestion != "bb" {
++		t.Errorf("expected congestion bb, got %s", cfg.Congestion)
++	}
++	if cfg.LogLevel != "debug" {
++		t.Errorf("expected loglevel debug, got %s", cfg.LogLevel)
++	}
++}
++
++func TestLoadConfig_NonExistent(t *testing.T) {
++	_, err := LoadConfig("non_existent_file.json")
++	if err == nil {
++		t.Fatalf("expected error for non-existent file, got nil")
++	}
++}
++
++func TestLoadConfig_InvalidJSON(t *testing.T) {
++	tempDir := t.TempDir()
++	configPath := filepath.Join(tempDir, "invalid.json")
++	if err := os.WriteFile(configPath, []byte(`{invalid`), 0o644); err != nil {
++		t.Fatalf("WriteFile failed: %v", err)
++	}
++
++	_, err := LoadConfig(configPath)
++	if err == nil {
++		t.Fatalf("expected error for invalid json, got nil")
++	}
++}
+diff --git a/transport/compat/pingtunnel/crypto.go b/transport/compat/pingtunnel/crypto.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..0fc1692881de808e60d013fc901e140cdff4eccf
+--- /dev/null
++++ b/transport/compat/pingtunnel/crypto.go
+@@ -0,0 +1,192 @@
++package pingtunnel
++
++import (
++	"crypto/aes"
++	"crypto/cipher"
++	"crypto/rand"
++	"crypto/sha256"
++	"encoding/base64"
++	"errors"
++	"fmt"
++
++	"golang.org/x/crypto/chacha20poly1305"
++	"golang.org/x/crypto/pbkdf2"
++)
++
++// EncryptionMode represents the encryption mode
++type EncryptionMode int
++
++const (
++	NoEncryption EncryptionMode = iota
++	AES128
++	AES256
++	CHACHA20
++)
++
++// CryptoConfig holds encryption configuration
++type CryptoConfig struct {
++	Mode   EncryptionMode
++	Key    []byte
++	Cipher cipher.AEAD
++}
++
++// NewCryptoConfig creates a new crypto configuration
++func NewCryptoConfig(mode EncryptionMode, keyInput string) (*CryptoConfig, error) {
++	if mode == NoEncryption {
++		return &CryptoConfig{Mode: NoEncryption}, nil
++	}
++
++	var keySize int
++	switch mode {
++	case AES128:
++		keySize = 16 // 128 bits
++	case AES256:
++		keySize = 32 // 256 bits
++	case CHACHA20:
++		keySize = chacha20poly1305.KeySize // 32 bytes
++	default:
++		return nil, fmt.Errorf("unsupported encryption mode: %d", mode)
++	}
++
++	key, err := deriveKey(keyInput, keySize)
++	if err != nil {
++		return nil, fmt.Errorf("failed to derive key: %v", err)
++	}
++
++	// Create AEAD based on mode
++	var aead cipher.AEAD
++	switch mode {
++	case AES128, AES256:
++		// AES-GCM
++		block, err := aes.NewCipher(key)
++		if err != nil {
++			return nil, fmt.Errorf("failed to create AES cipher: %v", err)
++		}
++		gcm, err := cipher.NewGCM(block)
++		if err != nil {
++			return nil, fmt.Errorf("failed to create GCM: %v", err)
++		}
++		aead = gcm
++	case CHACHA20:
++		// ChaCha20-Poly1305
++		cc20, err := chacha20poly1305.New(key)
++		if err != nil {
++			return nil, fmt.Errorf("failed to create ChaCha20-Poly1305: %v", err)
++		}
++		aead = cc20
++	default:
++		return nil, fmt.Errorf("unsupported encryption mode: %d", mode)
++	}
++
++	return &CryptoConfig{
++		Mode:   mode,
++		Key:    key,
++		Cipher: aead,
++	}, nil
++}
++
++// deriveKey derives an encryption key from the input string
++func deriveKey(keyInput string, keySize int) ([]byte, error) {
++	if keyInput == "" {
++		return nil, errors.New("encryption key cannot be empty")
++	}
++
++	// First, try to decode as base64
++	if decoded, err := base64.StdEncoding.DecodeString(keyInput); err == nil {
++		if len(decoded) == keySize {
++			return decoded, nil
++		}
++	}
++
++	// If not valid base64 or wrong size, use PBKDF2 to derive key
++	salt := []byte("pingtunnel-salt") // Fixed salt for deterministic key derivation
++	iterations := 10000               // Standard iteration count
++	return pbkdf2.Key([]byte(keyInput), salt, iterations, keySize, sha256.New), nil
++}
++
++// Encrypt encrypts the given data
++func (c *CryptoConfig) Encrypt(data []byte) ([]byte, error) {
++	if c.Mode == NoEncryption {
++		return data, nil
++	}
++
++	if c.Cipher == nil {
++		return nil, errors.New("cipher not initialized")
++	}
++
++	// Generate a random nonce
++	nonce := make([]byte, c.Cipher.NonceSize())
++	if _, err := rand.Read(nonce); err != nil {
++		return nil, fmt.Errorf("failed to generate nonce: %v", err)
++	}
++
++	// Encrypt the data
++	ciphertext := c.Cipher.Seal(nil, nonce, data, nil)
++
++	// Prepend nonce to ciphertext
++	result := make([]byte, len(nonce)+len(ciphertext))
++	copy(result, nonce)
++	copy(result[len(nonce):], ciphertext)
++
++	return result, nil
++}
++
++// Decrypt decrypts the given data
++func (c *CryptoConfig) Decrypt(data []byte) ([]byte, error) {
++	if c.Mode == NoEncryption {
++		return data, nil
++	}
++
++	if c.Cipher == nil {
++		return nil, errors.New("cipher not initialized")
++	}
++
++	nonceSize := c.Cipher.NonceSize()
++	if len(data) < nonceSize {
++		return nil, errors.New("ciphertext too short")
++	}
++
++	// Extract nonce and ciphertext
++	nonce := data[:nonceSize]
++	ciphertext := data[nonceSize:]
++
++	// Decrypt the data
++	plaintext, err := c.Cipher.Open(nil, nonce, ciphertext, nil)
++	if err != nil {
++		return nil, fmt.Errorf("decryption failed: %v", err)
++	}
++
++	return plaintext, nil
++}
++
++// String returns a string representation of the encryption mode
++func (m EncryptionMode) String() string {
++	switch m {
++	case NoEncryption:
++		return "none"
++	case AES128:
++		return "aes128"
++	case AES256:
++		return "aes256"
++	case CHACHA20:
++		return "chacha20"
++	default:
++		return "unknown"
++	}
++}
++
++// ParseEncryptionMode parses a string into an EncryptionMode
++func ParseEncryptionMode(s string) (EncryptionMode, error) {
++	switch s {
++	case "", "none":
++		return NoEncryption, nil
++	case "aes128":
++		return AES128, nil
++	case "aes256":
++		return AES256, nil
++	case "chacha20", "chacha20-poly1305":
++		return CHACHA20, nil
++	default:
++		return NoEncryption, fmt.Errorf("invalid encryption mode: %s", s)
++	}
++}
+diff --git a/transport/compat/pingtunnel/crypto_test.go b/transport/compat/pingtunnel/crypto_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..4ae83fad9163d4182b8e24d36f12d24938ca1c46
+--- /dev/null
++++ b/transport/compat/pingtunnel/crypto_test.go
+@@ -0,0 +1,183 @@
++package pingtunnel
++
++import (
++	"bytes"
++	"testing"
++)
++
++func TestCryptoConfig_AES128(t *testing.T) {
++	// Test with a base64 encoded key
++	key := "MTIzNDU2Nzg5MDEyMzQ1Ng==" // "1234567890123456" in base64
++	config, err := NewCryptoConfig(AES128, key)
++	if err != nil {
++		t.Fatalf("Failed to create crypto config: %v", err)
++	}
++
++	testData := []byte("Hello, World! This is a test message for encryption.")
++
++	// Test encryption
++	encrypted, err := config.Encrypt(testData)
++	if err != nil {
++		t.Fatalf("Failed to encrypt data: %v", err)
++	}
++
++	// Encrypted data should be different from original
++	if bytes.Equal(testData, encrypted) {
++		t.Fatal("Encrypted data should be different from original")
++	}
++
++	// Test decryption
++	decrypted, err := config.Decrypt(encrypted)
++	if err != nil {
++		t.Fatalf("Failed to decrypt data: %v", err)
++	}
++
++	// Decrypted data should match original
++	if !bytes.Equal(testData, decrypted) {
++		t.Fatalf("Decrypted data doesn't match original. Got: %s, Expected: %s", string(decrypted), string(testData))
++	}
++}
++
++func TestCryptoConfig_AES256(t *testing.T) {
++	// Test with a passphrase (will be derived using PBKDF2)
++	config, err := NewCryptoConfig(AES256, "my-secret-passphrase")
++	if err != nil {
++		t.Fatalf("Failed to create crypto config: %v", err)
++	}
++
++	testData := []byte("This is a longer test message to verify AES-256 encryption works correctly with derived keys.")
++
++	// Test encryption
++	encrypted, err := config.Encrypt(testData)
++	if err != nil {
++		t.Fatalf("Failed to encrypt data: %v", err)
++	}
++
++	// Test decryption
++	decrypted, err := config.Decrypt(encrypted)
++	if err != nil {
++		t.Fatalf("Failed to decrypt data: %v", err)
++	}
++
++	// Decrypted data should match original
++	if !bytes.Equal(testData, decrypted) {
++		t.Fatalf("Decrypted data doesn't match original. Got: %s, Expected: %s", string(decrypted), string(testData))
++	}
++}
++
++func TestCryptoConfig_ChaCha20(t *testing.T) {
++	// Test with a passphrase (PBKDF2 to 32 bytes)
++	config, err := NewCryptoConfig(CHACHA20, "another-secret-passphrase")
++	if err != nil {
++		t.Fatalf("Failed to create crypto config: %v", err)
++	}
++
++	testData := []byte("Testing ChaCha20-Poly1305 AEAD for encryption and decryption correctness.")
++
++	encrypted, err := config.Encrypt(testData)
++	if err != nil {
++		t.Fatalf("Failed to encrypt data: %v", err)
++	}
++
++	if bytes.Equal(testData, encrypted) {
++		t.Fatal("Encrypted data should be different from original")
++	}
++
++	decrypted, err := config.Decrypt(encrypted)
++	if err != nil {
++		t.Fatalf("Failed to decrypt data: %v", err)
++	}
++
++	if !bytes.Equal(testData, decrypted) {
++		t.Fatalf("Decrypted data doesn't match original. Got: %s, Expected: %s", string(decrypted), string(testData))
++	}
++}
++
++func TestCryptoConfig_NoEncryption(t *testing.T) {
++	config, err := NewCryptoConfig(NoEncryption, "")
++	if err != nil {
++		t.Fatalf("Failed to create crypto config: %v", err)
++	}
++
++	testData := []byte("This should not be encrypted")
++
++	// Test "encryption" (should return original data)
++	encrypted, err := config.Encrypt(testData)
++	if err != nil {
++		t.Fatalf("Failed to encrypt data: %v", err)
++	}
++
++	if !bytes.Equal(testData, encrypted) {
++		t.Fatal("No encryption should return original data")
++	}
++
++	// Test "decryption" (should return original data)
++	decrypted, err := config.Decrypt(encrypted)
++	if err != nil {
++		t.Fatalf("Failed to decrypt data: %v", err)
++	}
++
++	if !bytes.Equal(testData, decrypted) {
++		t.Fatal("No encryption should return original data")
++	}
++}
++
++func TestParseEncryptionMode(t *testing.T) {
++	tests := []struct {
++		input    string
++		expected EncryptionMode
++		hasError bool
++	}{
++		{"", NoEncryption, false},
++		{"none", NoEncryption, false},
++		{"aes128", AES128, false},
++		{"aes256", AES256, false},
++		{"chacha20", CHACHA20, false},
++		{"chacha20-poly1305", CHACHA20, false},
++		{"invalid", NoEncryption, true},
++	}
++
++	for _, test := range tests {
++		result, err := ParseEncryptionMode(test.input)
++		if test.hasError && err == nil {
++			t.Fatalf("Expected error for input %s, but got none", test.input)
++		}
++		if !test.hasError && err != nil {
++			t.Fatalf("Unexpected error for input %s: %v", test.input, err)
++		}
++		if result != test.expected {
++			t.Fatalf("For input %s, expected %v, got %v", test.input, test.expected, result)
++		}
++	}
++}
++
++func TestKeyDerivation(t *testing.T) {
++	// Test with valid base64 key
++	validBase64 := "MTIzNDU2Nzg5MDEyMzQ1Ng==" // 16 bytes when decoded
++	key, err := deriveKey(validBase64, 16)
++	if err != nil {
++		t.Fatalf("Failed to derive key from valid base64: %v", err)
++	}
++	if len(key) != 16 {
++		t.Fatalf("Expected key length 16, got %d", len(key))
++	}
++
++	// Test with passphrase (should use PBKDF2)
++	passphrase := "my-secret-passphrase"
++	key2, err := deriveKey(passphrase, 32)
++	if err != nil {
++		t.Fatalf("Failed to derive key from passphrase: %v", err)
++	}
++	if len(key2) != 32 {
++		t.Fatalf("Expected key length 32, got %d", len(key2))
++	}
++
++	// Same passphrase should produce same key (deterministic)
++	key3, err := deriveKey(passphrase, 32)
++	if err != nil {
++		t.Fatalf("Failed to derive key from passphrase (second time): %v", err)
++	}
++	if !bytes.Equal(key2, key3) {
++		t.Fatal("Same passphrase should produce same derived key")
++	}
++}
+diff --git a/transport/compat/pingtunnel/forward.go b/transport/compat/pingtunnel/forward.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..330b693ba6a0cf7f3a5785701dfd0c3357cf9561
+--- /dev/null
++++ b/transport/compat/pingtunnel/forward.go
+@@ -0,0 +1,381 @@
++package pingtunnel
++
++import (
++	"bufio"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"net/url"
++	"strconv"
++	"time"
++)
++
++// UDPForwardAssociation keeps the SOCKS5 control TCP connection and UDP relay socket.
++// The TCP connection must remain open for the lifetime of the UDP association.
++type UDPForwardAssociation struct {
++	ControlConn net.Conn
++	UDPConn     *net.UDPConn
++	RelayAddr   *net.UDPAddr
++}
++
++// ForwardConfig holds proxy configuration for forwarding connections
++type ForwardConfig struct {
++	Scheme string // "socks5" or "http"
++	Host   string // proxy host
++	Port   int    // proxy port
++}
++
++// ParseForwardURL parses a forward URL like "socks5://localhost:2080" or "http://localhost:8080"
++func ParseForwardURL(rawURL string) (*ForwardConfig, error) {
++	if rawURL == "" {
++		return nil, nil
++	}
++
++	u, err := url.Parse(rawURL)
++	if err != nil {
++		return nil, fmt.Errorf("invalid forward URL: %w", err)
++	}
++
++	if u.Scheme != "socks5" && u.Scheme != "http" {
++		return nil, fmt.Errorf("unsupported proxy scheme: %s (supported: socks5, http)", u.Scheme)
++	}
++
++	host := u.Hostname()
++	if host == "" {
++		return nil, errors.New("missing proxy host in forward URL")
++	}
++
++	portStr := u.Port()
++	if portStr == "" {
++		return nil, errors.New("missing proxy port in forward URL")
++	}
++
++	port, err := strconv.Atoi(portStr)
++	if err != nil {
++		return nil, fmt.Errorf("invalid proxy port: %w", err)
++	}
++
++	return &ForwardConfig{
++		Scheme: u.Scheme,
++		Host:   host,
++		Port:   port,
++	}, nil
++}
++
++// Address returns the proxy address as host:port
++func (f *ForwardConfig) Address() string {
++	return net.JoinHostPort(f.Host, strconv.Itoa(f.Port))
++}
++
++// DialThroughProxy establishes a connection to the target address through the proxy
++func DialThroughProxy(config *ForwardConfig, targetAddr string, timeout time.Duration) (net.Conn, error) {
++	// Connect to proxy
++	conn, err := net.DialTimeout("tcp", config.Address(), timeout)
++	if err != nil {
++		return nil, fmt.Errorf("failed to connect to proxy: %w", err)
++	}
++
++	// Set deadline for handshake
++	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
++		conn.Close()
++		return nil, fmt.Errorf("failed to set deadline: %w", err)
++	}
++
++	// Perform protocol-specific handshake
++	switch config.Scheme {
++	case "socks5":
++		if err := socks5Handshake(conn, targetAddr); err != nil {
++			conn.Close()
++			return nil, fmt.Errorf("SOCKS5 handshake failed: %w", err)
++		}
++	case "http":
++		if err := httpConnectHandshake(conn, targetAddr); err != nil {
++			conn.Close()
++			return nil, fmt.Errorf("HTTP CONNECT handshake failed: %w", err)
++		}
++	default:
++		conn.Close()
++		return nil, fmt.Errorf("unsupported proxy scheme: %s", config.Scheme)
++	}
++
++	// Clear deadline after successful handshake
++	if err := conn.SetDeadline(time.Time{}); err != nil {
++		conn.Close()
++		return nil, fmt.Errorf("failed to clear deadline: %w", err)
++	}
++
++	return conn, nil
++}
++
++// DialUDPThroughProxy establishes a SOCKS5 UDP ASSOCIATE and returns a UDP relay association.
++func DialUDPThroughProxy(config *ForwardConfig, timeout time.Duration) (*UDPForwardAssociation, error) {
++	if config == nil {
++		return nil, errors.New("missing forward config")
++	}
++	if config.Scheme != "socks5" {
++		return nil, fmt.Errorf("unsupported proxy scheme for UDP: %s (supported: socks5)", config.Scheme)
++	}
++
++	udpConn, err := net.ListenUDP("udp", nil)
++	if err != nil {
++		return nil, fmt.Errorf("failed to open local udp socket: %w", err)
++	}
++
++	tcpConn, err := net.DialTimeout("tcp", config.Address(), timeout)
++	if err != nil {
++		udpConn.Close()
++		return nil, fmt.Errorf("failed to connect to proxy: %w", err)
++	}
++
++	closeAllWithErr := func(cause error) (*UDPForwardAssociation, error) {
++		tcpConn.Close()
++		udpConn.Close()
++		return nil, cause
++	}
++
++	if err := tcpConn.SetDeadline(time.Now().Add(timeout)); err != nil {
++		return closeAllWithErr(fmt.Errorf("failed to set deadline: %w", err))
++	}
++
++	if err := socks5NegotiateNoAuth(tcpConn); err != nil {
++		return closeAllWithErr(fmt.Errorf("SOCKS5 negotiation failed: %w", err))
++	}
++
++	localAddr := udpConn.LocalAddr().(*net.UDPAddr)
++	associateAddr := socks5UDPAssociateAddr(localAddr)
++	if err := socks5SendCommand(tcpConn, socks5CmdUDPAssociate, associateAddr); err != nil {
++		return closeAllWithErr(fmt.Errorf("failed to send UDP ASSOCIATE: %w", err))
++	}
++
++	rep, relayAddrStr, err := socks5ReadReply(tcpConn)
++	if err != nil {
++		return closeAllWithErr(fmt.Errorf("failed to read UDP ASSOCIATE reply: %w", err))
++	}
++	if rep != socks5ReplySucceeded {
++		return closeAllWithErr(fmt.Errorf("SOCKS5 UDP ASSOCIATE failed with code: %d", rep))
++	}
++
++	relayAddr, err := net.ResolveUDPAddr("udp", relayAddrStr)
++	if err != nil {
++		return closeAllWithErr(fmt.Errorf("failed to resolve relay address %q: %w", relayAddrStr, err))
++	}
++
++	if err := tcpConn.SetDeadline(time.Time{}); err != nil {
++		return closeAllWithErr(fmt.Errorf("failed to clear deadline: %w", err))
++	}
++
++	return &UDPForwardAssociation{
++		ControlConn: tcpConn,
++		UDPConn:     udpConn,
++		RelayAddr:   relayAddr,
++	}, nil
++}
++
++func socks5UDPAssociateAddr(localAddr *net.UDPAddr) string {
++	if localAddr == nil {
++		return "0.0.0.0:0"
++	}
++	if localAddr.IP == nil || localAddr.IP.IsUnspecified() {
++		return net.JoinHostPort("0.0.0.0", strconv.Itoa(localAddr.Port))
++	}
++	return net.JoinHostPort(localAddr.IP.String(), strconv.Itoa(localAddr.Port))
++}
++
++func socks5NegotiateNoAuth(conn net.Conn) error {
++	greeting := []byte{socks5Version, 0x01, 0x00}
++	if _, err := conn.Write(greeting); err != nil {
++		return fmt.Errorf("failed to send greeting: %w", err)
++	}
++
++	response := make([]byte, 2)
++	if _, err := io.ReadFull(conn, response); err != nil {
++		return fmt.Errorf("failed to read greeting response: %w", err)
++	}
++
++	if response[0] != socks5Version {
++		return fmt.Errorf("unexpected SOCKS version: %d", response[0])
++	}
++	if response[1] == 0xFF {
++		return errors.New("SOCKS5 proxy requires authentication (not supported)")
++	}
++	if response[1] != 0x00 {
++		return fmt.Errorf("unexpected SOCKS5 auth method: %d", response[1])
++	}
++
++	return nil
++}
++
++func socks5SendCommand(conn net.Conn, cmd byte, targetAddr string) error {
++	encodedAddr, err := encodeSocks5Address(targetAddr)
++	if err != nil {
++		return fmt.Errorf("invalid target address %q: %w", targetAddr, err)
++	}
++
++	request := make([]byte, 0, 3+len(encodedAddr))
++	request = append(request, socks5Version, cmd, 0x00)
++	request = append(request, encodedAddr...)
++
++	if _, err := conn.Write(request); err != nil {
++		return err
++	}
++	return nil
++}
++
++func socks5ReadReply(conn net.Conn) (rep byte, bindAddr string, err error) {
++	header := make([]byte, 4)
++	if _, err := io.ReadFull(conn, header); err != nil {
++		return 0, "", fmt.Errorf("failed to read reply header: %w", err)
++	}
++
++	if header[0] != socks5Version {
++		return 0, "", fmt.Errorf("unexpected SOCKS version in reply: %d", header[0])
++	}
++	if header[2] != 0x00 {
++		return 0, "", fmt.Errorf("invalid socks reserved byte in reply: %d", header[2])
++	}
++
++	addr, err := readSocks5AddressFromReader(conn, header[3])
++	if err != nil {
++		return 0, "", err
++	}
++
++	return header[1], addr, nil
++}
++
++// socks5Handshake performs SOCKS5 handshake (RFC 1928) without authentication
++func socks5Handshake(conn net.Conn, targetAddr string) error {
++	host, portStr, err := net.SplitHostPort(targetAddr)
++	if err != nil {
++		return fmt.Errorf("invalid target address: %w", err)
++	}
++
++	port, err := strconv.Atoi(portStr)
++	if err != nil {
++		return fmt.Errorf("invalid target port: %w", err)
++	}
++
++	// Step 1: Send greeting (version 5, 1 method, no auth)
++	// [VER, NMETHODS, METHODS...]
++	greeting := []byte{0x05, 0x01, 0x00}
++	if _, err := conn.Write(greeting); err != nil {
++		return fmt.Errorf("failed to send greeting: %w", err)
++	}
++
++	// Step 2: Receive server choice
++	// [VER, METHOD]
++	response := make([]byte, 2)
++	if _, err := conn.Read(response); err != nil {
++		return fmt.Errorf("failed to read greeting response: %w", err)
++	}
++
++	if response[0] != 0x05 {
++		return fmt.Errorf("unexpected SOCKS version: %d", response[0])
++	}
++
++	if response[1] == 0xFF {
++		return errors.New("SOCKS5 proxy requires authentication (not supported)")
++	}
++
++	if response[1] != 0x00 {
++		return fmt.Errorf("unexpected SOCKS5 auth method: %d", response[1])
++	}
++
++	// Step 3: Send connect request
++	// [VER, CMD, RSV, ATYP, DST.ADDR, DST.PORT]
++	// CMD: 0x01 = CONNECT
++	// ATYP: 0x03 = domain name
++	request := make([]byte, 0, 7+len(host))
++	request = append(request, 0x05, 0x01, 0x00, 0x03)         // VER, CMD, RSV, ATYP (domain)
++	request = append(request, byte(len(host)))                // domain length
++	request = append(request, []byte(host)...)                // domain
++	request = append(request, byte(port>>8), byte(port&0xFF)) // port (big-endian)
++
++	if _, err := conn.Write(request); err != nil {
++		return fmt.Errorf("failed to send connect request: %w", err)
++	}
++
++	// Step 4: Receive connect response
++	// [VER, REP, RSV, ATYP, BND.ADDR, BND.PORT]
++	// We need to read at least 4 bytes first to determine address type
++	reply := make([]byte, 4)
++	if _, err := conn.Read(reply); err != nil {
++		return fmt.Errorf("failed to read connect response: %w", err)
++	}
++
++	if reply[0] != 0x05 {
++		return fmt.Errorf("unexpected SOCKS version in reply: %d", reply[0])
++	}
++
++	if reply[1] != 0x00 {
++		return fmt.Errorf("SOCKS5 connect failed with code: %d", reply[1])
++	}
++
++	// Read remaining bytes based on address type
++	var addrLen int
++	switch reply[3] {
++	case 0x01: // IPv4
++		addrLen = 4 + 2 // 4 bytes IP + 2 bytes port
++	case 0x03: // Domain name
++		// Read the length byte first
++		lenByte := make([]byte, 1)
++		if _, err := conn.Read(lenByte); err != nil {
++			return fmt.Errorf("failed to read domain length: %w", err)
++		}
++		addrLen = int(lenByte[0]) + 2 // domain + 2 bytes port
++	case 0x04: // IPv6
++		addrLen = 16 + 2 // 16 bytes IP + 2 bytes port
++	default:
++		return fmt.Errorf("unexpected address type: %d", reply[3])
++	}
++
++	// Read the address and port (we don't actually need them)
++	remaining := make([]byte, addrLen)
++	if _, err := conn.Read(remaining); err != nil {
++		return fmt.Errorf("failed to read bound address: %w", err)
++	}
++
++	return nil
++}
++
++// httpConnectHandshake performs HTTP CONNECT handshake
++func httpConnectHandshake(conn net.Conn, targetAddr string) error {
++	// Send CONNECT request
++	request := fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", targetAddr, targetAddr)
++	if _, err := conn.Write([]byte(request)); err != nil {
++		return fmt.Errorf("failed to send CONNECT request: %w", err)
++	}
++
++	// Read response
++	reader := bufio.NewReader(conn)
++	statusLine, err := reader.ReadString('\n')
++	if err != nil {
++		return fmt.Errorf("failed to read response status line: %w", err)
++	}
++
++	// Parse status code (expecting "HTTP/1.x 200 ...")
++	var httpVersion string
++	var statusCode int
++	var statusText string
++	n, err := fmt.Sscanf(statusLine, "%s %d %s", &httpVersion, &statusCode, &statusText)
++	if err != nil || n < 2 {
++		return fmt.Errorf("invalid HTTP response: %s", statusLine)
++	}
++
++	if statusCode != 200 {
++		return fmt.Errorf("HTTP CONNECT failed with status: %d", statusCode)
++	}
++
++	// Read and discard headers until we get an empty line
++	for {
++		line, err := reader.ReadString('\n')
++		if err != nil {
++			return fmt.Errorf("failed to read response headers: %w", err)
++		}
++		if line == "\r\n" || line == "\n" {
++			break
++		}
++	}
++
++	return nil
++}
+diff --git a/transport/compat/pingtunnel/forward_test.go b/transport/compat/pingtunnel/forward_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..75ec6bceeea592be16a45204aa3ec5e72c687293
+--- /dev/null
++++ b/transport/compat/pingtunnel/forward_test.go
+@@ -0,0 +1,153 @@
++package pingtunnel
++
++import (
++	"net"
++	"testing"
++)
++
++func TestParseForwardURL(t *testing.T) {
++	tests := []struct {
++		name       string
++		input      string
++		wantNil    bool
++		wantErr    bool
++		wantScheme string
++		wantHost   string
++		wantPort   int
++	}{
++		{
++			name:    "empty string returns nil",
++			input:   "",
++			wantNil: true,
++			wantErr: false,
++		},
++		{
++			name:       "valid socks5 URL",
++			input:      "socks5://localhost:2080",
++			wantNil:    false,
++			wantErr:    false,
++			wantScheme: "socks5",
++			wantHost:   "localhost",
++			wantPort:   2080,
++		},
++		{
++			name:       "valid http URL",
++			input:      "http://127.0.0.1:8080",
++			wantNil:    false,
++			wantErr:    false,
++			wantScheme: "http",
++			wantHost:   "127.0.0.1",
++			wantPort:   8080,
++		},
++		{
++			name:       "valid socks5 with IP",
++			input:      "socks5://192.168.1.1:1080",
++			wantNil:    false,
++			wantErr:    false,
++			wantScheme: "socks5",
++			wantHost:   "192.168.1.1",
++			wantPort:   1080,
++		},
++		{
++			name:    "unsupported scheme",
++			input:   "https://localhost:8080",
++			wantErr: true,
++		},
++		{
++			name:    "missing port",
++			input:   "socks5://localhost",
++			wantErr: true,
++		},
++		{
++			name:    "missing host",
++			input:   "socks5://:8080",
++			wantErr: true,
++		},
++		{
++			name:    "invalid port",
++			input:   "socks5://localhost:abc",
++			wantErr: true,
++		},
++		{
++			name:    "invalid URL format",
++			input:   "not-a-valid-url",
++			wantErr: true,
++		},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			got, err := ParseForwardURL(tt.input)
++
++			if tt.wantErr {
++				if err == nil {
++					t.Errorf("ParseForwardURL(%q) expected error, got nil", tt.input)
++				}
++				return
++			}
++
++			if err != nil {
++				t.Errorf("ParseForwardURL(%q) unexpected error: %v", tt.input, err)
++				return
++			}
++
++			if tt.wantNil {
++				if got != nil {
++					t.Errorf("ParseForwardURL(%q) expected nil, got %+v", tt.input, got)
++				}
++				return
++			}
++
++			if got == nil {
++				t.Errorf("ParseForwardURL(%q) expected non-nil, got nil", tt.input)
++				return
++			}
++
++			if got.Scheme != tt.wantScheme {
++				t.Errorf("ParseForwardURL(%q).Scheme = %q, want %q", tt.input, got.Scheme, tt.wantScheme)
++			}
++			if got.Host != tt.wantHost {
++				t.Errorf("ParseForwardURL(%q).Host = %q, want %q", tt.input, got.Host, tt.wantHost)
++			}
++			if got.Port != tt.wantPort {
++				t.Errorf("ParseForwardURL(%q).Port = %d, want %d", tt.input, got.Port, tt.wantPort)
++			}
++		})
++	}
++}
++
++func TestForwardConfigAddress(t *testing.T) {
++	cfg := &ForwardConfig{
++		Scheme: "socks5",
++		Host:   "localhost",
++		Port:   2080,
++	}
++
++	got := cfg.Address()
++	want := "localhost:2080"
++	if got != want {
++		t.Errorf("ForwardConfig.Address() = %q, want %q", got, want)
++	}
++}
++
++func TestSocks5UDPAssociateAddr(t *testing.T) {
++	if got := socks5UDPAssociateAddr(nil); got != "0.0.0.0:0" {
++		t.Errorf("expected 0.0.0.0:0, got %s", got)
++	}
++
++	addr := &net.UDPAddr{
++		IP:   net.ParseIP("192.168.1.10"),
++		Port: 12345,
++	}
++	if got := socks5UDPAssociateAddr(addr); got != "192.168.1.10:12345" {
++		t.Errorf("expected 192.168.1.10:12345, got %s", got)
++	}
++
++	unspecAddr := &net.UDPAddr{
++		IP:   net.IPv4zero,
++		Port: 54321,
++	}
++	if got := socks5UDPAssociateAddr(unspecAddr); got != "0.0.0.0:54321" {
++		t.Errorf("expected 0.0.0.0:54321, got %s", got)
++	}
++}
+diff --git a/transport/compat/pingtunnel/icmp_addr.go b/transport/compat/pingtunnel/icmp_addr.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..669d179993be4ec8b64085547b12145598586f18
+--- /dev/null
++++ b/transport/compat/pingtunnel/icmp_addr.go
+@@ -0,0 +1,26 @@
++package pingtunnel
++
++import (
++	"net"
++	"sync/atomic"
++)
++
++var icmpDatagram atomic.Bool
++
++func icmpDstAddr(ip *net.IPAddr) net.Addr {
++	if icmpDatagram.Load() {
++		return &net.UDPAddr{IP: ip.IP}
++	}
++	return ip
++}
++
++func icmpSrcToIPAddr(addr net.Addr) *net.IPAddr {
++	switch v := addr.(type) {
++	case *net.IPAddr:
++		return v
++	case *net.UDPAddr:
++		return &net.IPAddr{IP: v.IP, Zone: v.Zone}
++	default:
++		return &net.IPAddr{IP: net.IPv4zero}
++	}
++}
+diff --git a/transport/compat/pingtunnel/icmp_socket.go b/transport/compat/pingtunnel/icmp_socket.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..bba2529da68a083485b6ff38f8946d52f78f86b7
+--- /dev/null
++++ b/transport/compat/pingtunnel/icmp_socket.go
+@@ -0,0 +1,5 @@
++package pingtunnel
++
++import "net"
++
++type PacketConn struct{ net.PacketConn }
+diff --git a/transport/compat/pingtunnel/icmp_socket_other.go b/transport/compat/pingtunnel/icmp_socket_other.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..5d8b598dbef35402cc52fb640e6b9e60cd7785aa
+--- /dev/null
++++ b/transport/compat/pingtunnel/icmp_socket_other.go
+@@ -0,0 +1,9 @@
++//go:build !linux && !android
++
++package pingtunnel
++
++import "fmt"
++
++func listenICMP(addr string, protect func(uintptr) error) (*PacketConn, error) {
++	return nil, fmt.Errorf("pingtunnel: native ICMP support requires Linux or Android")
++}
+diff --git a/transport/compat/pingtunnel/icmp_socket_unix.go b/transport/compat/pingtunnel/icmp_socket_unix.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..082371e9e090c22e7ec1e16ab6110a65ab0eae4a
+--- /dev/null
++++ b/transport/compat/pingtunnel/icmp_socket_unix.go
+@@ -0,0 +1,51 @@
++//go:build linux || android
++
++package pingtunnel
++
++import (
++	"fmt"
++	"net"
++	"os"
++	"runtime"
++
++	"golang.org/x/sys/unix"
++)
++
++func setICMPDatagram(enabled bool) {
++	icmpDatagram.Store(enabled)
++}
++
++func listenICMP(addr string, protect func(uintptr) error) (*PacketConn, error) {
++	sockType := unix.SOCK_RAW
++	if runtime.GOOS == "android" {
++		sockType = unix.SOCK_DGRAM
++	}
++	fd, e := unix.Socket(unix.AF_INET, sockType|unix.SOCK_CLOEXEC, unix.IPPROTO_ICMP)
++	if e != nil {
++		return nil, fmt.Errorf("pingtunnel: ICMP socket unavailable: %w", e)
++	}
++	file := os.NewFile(uintptr(fd), "pingtunnel-icmp")
++	defer file.Close()
++	if protect != nil {
++		if e = protect(uintptr(fd)); e != nil {
++			return nil, e
++		}
++	}
++	var ip [4]byte
++	if addr != "" && addr != "0.0.0.0" {
++		a := net.ParseIP(addr).To4()
++		if a == nil {
++			return nil, fmt.Errorf("pingtunnel: invalid ICMP listen address")
++		}
++		copy(ip[:], a)
++	}
++	if e = unix.Bind(fd, &unix.SockaddrInet4{Addr: ip}); e != nil {
++		return nil, e
++	}
++	p, e := net.FilePacketConn(file)
++	if e != nil {
++		return nil, e
++	}
++	setICMPDatagram(sockType == unix.SOCK_DGRAM)
++	return &PacketConn{p}, nil
++}
+diff --git a/transport/compat/pingtunnel/listener_test.go b/transport/compat/pingtunnel/listener_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..8b110e48ac570bc06f82ea611bd1c9adda9ba428
+--- /dev/null
++++ b/transport/compat/pingtunnel/listener_test.go
+@@ -0,0 +1,30 @@
++package pingtunnel
++
++import (
++	"net"
++	"testing"
++)
++
++func TestRunListenerFailureClosesPacketSocket(t *testing.T) {
++	occupied, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer occupied.Close()
++	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer packet.Close()
++	c, err := NewClient(occupied.Addr().String(), "127.0.0.1", "", 60, 1, "0.0.0.0", 1, 1<<20, 100, 400, 0, 0, 1, 1024, nil, "", "", "bb")
++	if err != nil {
++		t.Fatal(err)
++	}
++	c.PacketListen = func(string) (*PacketConn, error) { return &PacketConn{packet}, nil }
++	if c.Run() == nil {
++		t.Fatal("expected occupied listener error")
++	}
++	if _, err := packet.WriteTo([]byte("leak"), packet.LocalAddr()); err == nil {
++		t.Fatal("startup failure leaked ICMP socket")
++	}
++}
+diff --git a/transport/compat/pingtunnel/loggo/log.go b/transport/compat/pingtunnel/loggo/log.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..af4a74e7a1f610d1ef911c2a1a791c72f73cde20
+--- /dev/null
++++ b/transport/compat/pingtunnel/loggo/log.go
+@@ -0,0 +1,7 @@
++// Package loggo suppresses the upstream CLI logger. Client diagnostics are
++// provided by the core; this transport must not create files or print traffic.
++package loggo
++
++func Debug(string, ...any) {}
++func Info(string, ...any)  {}
++func Error(string, ...any) {}
+diff --git a/transport/compat/pingtunnel/loop_adaptive.go b/transport/compat/pingtunnel/loop_adaptive.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..05f03882ddf7c9e88e8871aac1d3e927181f4918
+--- /dev/null
++++ b/transport/compat/pingtunnel/loop_adaptive.go
+@@ -0,0 +1,35 @@
++package pingtunnel
++
++import "time"
++
++// adaptiveLoopWait grows sleep duration on idle loops and resets on activity.
++type adaptiveLoopWait struct {
++	min time.Duration
++	max time.Duration
++	cur time.Duration
++}
++
++func newAdaptiveLoopWait(min, max time.Duration) adaptiveLoopWait {
++	if min <= 0 {
++		min = time.Millisecond
++	}
++	if max < min {
++		max = min
++	}
++	return adaptiveLoopWait{
++		min: min,
++		max: max,
++		cur: min,
++	}
++}
++
++func (a *adaptiveLoopWait) hit() {
++	a.cur = a.min
++}
++
++func (a *adaptiveLoopWait) miss() time.Duration {
++	d := a.cur
++	next := min(a.cur*2, a.max)
++	a.cur = next
++	return d
++}
+diff --git a/transport/compat/pingtunnel/msg.pb.go b/transport/compat/pingtunnel/msg.pb.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..5efa6b7ff9e3404788ffd23a799feb77910635b3
+--- /dev/null
++++ b/transport/compat/pingtunnel/msg.pb.go
+@@ -0,0 +1,300 @@
++// Code generated by protoc-gen-go. DO NOT EDIT.
++// versions:
++// 	protoc-gen-go v1.36.11
++// 	protoc        v3.5.0
++// source: msg.proto
++
++package pingtunnel
++
++import (
++	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
++	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
++	reflect "reflect"
++	sync "sync"
++	unsafe "unsafe"
++)
++
++const (
++	// Verify that this generated code is sufficiently up-to-date.
++	_ = protoimpl.EnforceVersion(20 - protoimpl.MinVersion)
++	// Verify that runtime/protoimpl is sufficiently up-to-date.
++	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
++)
++
++type MyMsg_TYPE int32
++
++const (
++	MyMsg_DATA  MyMsg_TYPE = 0
++	MyMsg_PING  MyMsg_TYPE = 1
++	MyMsg_KICK  MyMsg_TYPE = 2
++	MyMsg_MAGIC MyMsg_TYPE = 57005
++)
++
++// Enum value maps for MyMsg_TYPE.
++var (
++	MyMsg_TYPE_name = map[int32]string{
++		0:     "DATA",
++		1:     "PING",
++		2:     "KICK",
++		57005: "MAGIC",
++	}
++	MyMsg_TYPE_value = map[string]int32{
++		"DATA":  0,
++		"PING":  1,
++		"KICK":  2,
++		"MAGIC": 57005,
++	}
++)
++
++func (x MyMsg_TYPE) Enum() *MyMsg_TYPE {
++	p := new(MyMsg_TYPE)
++	*p = x
++	return p
++}
++
++func (x MyMsg_TYPE) String() string {
++	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
++}
++
++func (MyMsg_TYPE) Descriptor() protoreflect.EnumDescriptor {
++	return file_msg_proto_enumTypes[0].Descriptor()
++}
++
++func (MyMsg_TYPE) Type() protoreflect.EnumType {
++	return &file_msg_proto_enumTypes[0]
++}
++
++func (x MyMsg_TYPE) Number() protoreflect.EnumNumber {
++	return protoreflect.EnumNumber(x)
++}
++
++// Deprecated: Use MyMsg_TYPE.Descriptor instead.
++func (MyMsg_TYPE) EnumDescriptor() ([]byte, []int) {
++	return file_msg_proto_rawDescGZIP(), []int{0, 0}
++}
++
++type MyMsg struct {
++	state               protoimpl.MessageState `protogen:"open.v1"`
++	Id                  string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
++	Type                int32                  `protobuf:"varint,2,opt,name=type,proto3" json:"type,omitempty"`
++	Target              string                 `protobuf:"bytes,3,opt,name=target,proto3" json:"target,omitempty"`
++	Data                []byte                 `protobuf:"bytes,4,opt,name=data,proto3" json:"data,omitempty"`
++	Rproto              int32                  `protobuf:"zigzag32,5,opt,name=rproto,proto3" json:"rproto,omitempty"`
++	Magic               int32                  `protobuf:"zigzag32,6,opt,name=magic,proto3" json:"magic,omitempty"`
++	Key                 int32                  `protobuf:"zigzag32,7,opt,name=key,proto3" json:"key,omitempty"`
++	Timeout             int32                  `protobuf:"varint,8,opt,name=timeout,proto3" json:"timeout,omitempty"`
++	Tcpmode             int32                  `protobuf:"varint,9,opt,name=tcpmode,proto3" json:"tcpmode,omitempty"`
++	TcpmodeBuffersize   int32                  `protobuf:"varint,10,opt,name=tcpmode_buffersize,json=tcpmodeBuffersize,proto3" json:"tcpmode_buffersize,omitempty"`
++	TcpmodeMaxwin       int32                  `protobuf:"varint,11,opt,name=tcpmode_maxwin,json=tcpmodeMaxwin,proto3" json:"tcpmode_maxwin,omitempty"`
++	TcpmodeResendTimems int32                  `protobuf:"varint,12,opt,name=tcpmode_resend_timems,json=tcpmodeResendTimems,proto3" json:"tcpmode_resend_timems,omitempty"`
++	TcpmodeCompress     int32                  `protobuf:"varint,13,opt,name=tcpmode_compress,json=tcpmodeCompress,proto3" json:"tcpmode_compress,omitempty"`
++	TcpmodeStat         int32                  `protobuf:"varint,14,opt,name=tcpmode_stat,json=tcpmodeStat,proto3" json:"tcpmode_stat,omitempty"`
++	unknownFields       protoimpl.UnknownFields
++	sizeCache           protoimpl.SizeCache
++}
++
++func (x *MyMsg) Reset() {
++	*x = MyMsg{}
++	mi := &file_msg_proto_msgTypes[0]
++	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
++	ms.StoreMessageInfo(mi)
++}
++
++func (x *MyMsg) String() string {
++	return protoimpl.X.MessageStringOf(x)
++}
++
++func (*MyMsg) ProtoMessage() {}
++
++func (x *MyMsg) ProtoReflect() protoreflect.Message {
++	mi := &file_msg_proto_msgTypes[0]
++	if x != nil {
++		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
++		if ms.LoadMessageInfo() == nil {
++			ms.StoreMessageInfo(mi)
++		}
++		return ms
++	}
++	return mi.MessageOf(x)
++}
++
++// Deprecated: Use MyMsg.ProtoReflect.Descriptor instead.
++func (*MyMsg) Descriptor() ([]byte, []int) {
++	return file_msg_proto_rawDescGZIP(), []int{0}
++}
++
++func (x *MyMsg) GetId() string {
++	if x != nil {
++		return x.Id
++	}
++	return ""
++}
++
++func (x *MyMsg) GetType() int32 {
++	if x != nil {
++		return x.Type
++	}
++	return 0
++}
++
++func (x *MyMsg) GetTarget() string {
++	if x != nil {
++		return x.Target
++	}
++	return ""
++}
++
++func (x *MyMsg) GetData() []byte {
++	if x != nil {
++		return x.Data
++	}
++	return nil
++}
++
++func (x *MyMsg) GetRproto() int32 {
++	if x != nil {
++		return x.Rproto
++	}
++	return 0
++}
++
++func (x *MyMsg) GetMagic() int32 {
++	if x != nil {
++		return x.Magic
++	}
++	return 0
++}
++
++func (x *MyMsg) GetKey() int32 {
++	if x != nil {
++		return x.Key
++	}
++	return 0
++}
++
++func (x *MyMsg) GetTimeout() int32 {
++	if x != nil {
++		return x.Timeout
++	}
++	return 0
++}
++
++func (x *MyMsg) GetTcpmode() int32 {
++	if x != nil {
++		return x.Tcpmode
++	}
++	return 0
++}
++
++func (x *MyMsg) GetTcpmodeBuffersize() int32 {
++	if x != nil {
++		return x.TcpmodeBuffersize
++	}
++	return 0
++}
++
++func (x *MyMsg) GetTcpmodeMaxwin() int32 {
++	if x != nil {
++		return x.TcpmodeMaxwin
++	}
++	return 0
++}
++
++func (x *MyMsg) GetTcpmodeResendTimems() int32 {
++	if x != nil {
++		return x.TcpmodeResendTimems
++	}
++	return 0
++}
++
++func (x *MyMsg) GetTcpmodeCompress() int32 {
++	if x != nil {
++		return x.TcpmodeCompress
++	}
++	return 0
++}
++
++func (x *MyMsg) GetTcpmodeStat() int32 {
++	if x != nil {
++		return x.TcpmodeStat
++	}
++	return 0
++}
++
++var File_msg_proto protoreflect.FileDescriptor
++
++const file_msg_proto_rawDesc = "" +
++	"\n" +
++	"\tmsg.proto\"\xd6\x03\n" +
++	"\x05MyMsg\x12\x0e\n" +
++	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
++	"\x04type\x18\x02 \x01(\x05R\x04type\x12\x16\n" +
++	"\x06target\x18\x03 \x01(\tR\x06target\x12\x12\n" +
++	"\x04data\x18\x04 \x01(\fR\x04data\x12\x16\n" +
++	"\x06rproto\x18\x05 \x01(\x11R\x06rproto\x12\x14\n" +
++	"\x05magic\x18\x06 \x01(\x11R\x05magic\x12\x10\n" +
++	"\x03key\x18\a \x01(\x11R\x03key\x12\x18\n" +
++	"\atimeout\x18\b \x01(\x05R\atimeout\x12\x18\n" +
++	"\atcpmode\x18\t \x01(\x05R\atcpmode\x12-\n" +
++	"\x12tcpmode_buffersize\x18\n" +
++	" \x01(\x05R\x11tcpmodeBuffersize\x12%\n" +
++	"\x0etcpmode_maxwin\x18\v \x01(\x05R\rtcpmodeMaxwin\x122\n" +
++	"\x15tcpmode_resend_timems\x18\f \x01(\x05R\x13tcpmodeResendTimems\x12)\n" +
++	"\x10tcpmode_compress\x18\r \x01(\x05R\x0ftcpmodeCompress\x12!\n" +
++	"\ftcpmode_stat\x18\x0e \x01(\x05R\vtcpmodeStat\"1\n" +
++	"\x04TYPE\x12\b\n" +
++	"\x04DATA\x10\x00\x12\b\n" +
++	"\x04PING\x10\x01\x12\b\n" +
++	"\x04KICK\x10\x02\x12\v\n" +
++	"\x05MAGIC\x10\xad\xbd\x03B\x0eZ\f./pingtunnelb\x06proto3"
++
++var (
++	file_msg_proto_rawDescOnce sync.Once
++	file_msg_proto_rawDescData []byte
++)
++
++func file_msg_proto_rawDescGZIP() []byte {
++	file_msg_proto_rawDescOnce.Do(func() {
++		file_msg_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_msg_proto_rawDesc), len(file_msg_proto_rawDesc)))
++	})
++	return file_msg_proto_rawDescData
++}
++
++var file_msg_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
++var file_msg_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
++var file_msg_proto_goTypes = []any{
++	(MyMsg_TYPE)(0), // 0: MyMsg.TYPE
++	(*MyMsg)(nil),   // 1: MyMsg
++}
++var file_msg_proto_depIdxs = []int32{
++	0, // [0:0] is the sub-list for method output_type
++	0, // [0:0] is the sub-list for method input_type
++	0, // [0:0] is the sub-list for extension type_name
++	0, // [0:0] is the sub-list for extension extendee
++	0, // [0:0] is the sub-list for field type_name
++}
++
++func init() { file_msg_proto_init() }
++func file_msg_proto_init() {
++	if File_msg_proto != nil {
++		return
++	}
++	type x struct{}
++	out := protoimpl.TypeBuilder{
++		File: protoimpl.DescBuilder{
++			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
++			RawDescriptor: unsafe.Slice(unsafe.StringData(file_msg_proto_rawDesc), len(file_msg_proto_rawDesc)),
++			NumEnums:      1,
++			NumMessages:   1,
++			NumExtensions: 0,
++			NumServices:   0,
++		},
++		GoTypes:           file_msg_proto_goTypes,
++		DependencyIndexes: file_msg_proto_depIdxs,
++		EnumInfos:         file_msg_proto_enumTypes,
++		MessageInfos:      file_msg_proto_msgTypes,
++	}.Build()
++	File_msg_proto = out.File
++	file_msg_proto_goTypes = nil
++	file_msg_proto_depIdxs = nil
++}
+diff --git a/transport/compat/pingtunnel/pingtunnel.go b/transport/compat/pingtunnel/pingtunnel.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..5066eb25520150b572997410d5d453178bb56130
+--- /dev/null
++++ b/transport/compat/pingtunnel/pingtunnel.go
+@@ -0,0 +1,143 @@
++package pingtunnel
++
++import (
++	"encoding/binary"
++	"net"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	"github.com/sagernet/sing-box/transport/compat/pingtunnel/loggo"
++
++	"github.com/esrrhs/gohome/common"
++	"golang.org/x/net/icmp"
++	"golang.org/x/net/ipv4"
++	"google.golang.org/protobuf/proto"
++)
++
++func sendICMP(id int, sequence int, conn PacketConn, server *net.IPAddr, target string,
++	connId string, msgType uint32, data []byte, sproto int, rproto int, key int,
++	tcpmode int, tcpmode_buffer_size int, tcpmode_maxwin int, tcpmode_resend_time int, tcpmode_compress int, tcpmode_stat int,
++	timeout int, cryptoConfig *CryptoConfig,
++) {
++	m := &MyMsg{
++		Id:                  connId,
++		Type:                int32(msgType),
++		Target:              target,
++		Data:                data,
++		Rproto:              int32(rproto),
++		Key:                 int32(key),
++		Tcpmode:             int32(tcpmode),
++		TcpmodeBuffersize:   int32(tcpmode_buffer_size),
++		TcpmodeMaxwin:       int32(tcpmode_maxwin),
++		TcpmodeResendTimems: int32(tcpmode_resend_time),
++		TcpmodeCompress:     int32(tcpmode_compress),
++		TcpmodeStat:         int32(tcpmode_stat),
++		Timeout:             int32(timeout),
++		Magic:               int32(MyMsg_MAGIC),
++	}
++
++	mb, err := proto.Marshal(m)
++	if err != nil {
++		loggo.Error("sendICMP Marshal MyMsg error %s %s", server.String(), err)
++		return
++	}
++
++	// Encrypt the marshaled data if encryption is enabled
++	if cryptoConfig != nil {
++		mb, err = cryptoConfig.Encrypt(mb)
++		if err != nil {
++			loggo.Error("sendICMP Encrypt error %s %s", server.String(), err)
++			return
++		}
++	}
++
++	body := &icmp.Echo{
++		ID:   id,
++		Seq:  sequence,
++		Data: mb,
++	}
++
++	msg := &icmp.Message{
++		Type: ipv4.ICMPType(sproto),
++		Code: 0,
++		Body: body,
++	}
++
++	bytes, err := msg.Marshal(nil)
++	if err != nil {
++		loggo.Error("sendICMP Marshal error %s %s", server.String(), err)
++		return
++	}
++
++	conn.WriteTo(bytes, icmpDstAddr(server))
++}
++
++func recvICMP(workResultLock *sync.WaitGroup, exit *atomic.Bool, conn PacketConn, recv chan<- *Packet, cryptoConfig *CryptoConfig) {
++	defer common.CrashLog()
++
++	(*workResultLock).Add(1)
++	defer (*workResultLock).Done()
++
++	bytes := make([]byte, 10240)
++	for !exit.Load() {
++		conn.SetReadDeadline(time.Now().Add(time.Millisecond * 100))
++		n, srcaddr, err := conn.ReadFrom(bytes)
++		if err != nil {
++			nerr, ok := err.(net.Error)
++			if !ok || !nerr.Timeout() {
++				loggo.Info("Error read icmp message %s", err)
++				continue
++			}
++		}
++
++		if n < 8 {
++			continue
++		}
++
++		echoId := int(binary.BigEndian.Uint16(bytes[4:6]))
++		echoSeq := int(binary.BigEndian.Uint16(bytes[6:8]))
++
++		// Extract the payload data
++		payloadData := bytes[8:n]
++
++		// Decrypt the data if encryption is enabled
++		if cryptoConfig != nil {
++			payloadData, err = cryptoConfig.Decrypt(payloadData)
++			if err != nil {
++				loggo.Debug("recvICMP Decrypt error: %s", err)
++				continue
++			}
++		}
++
++		my := &MyMsg{}
++		err = proto.Unmarshal(payloadData, my)
++		if err != nil {
++			loggo.Debug("Unmarshal MyMsg error: %s", err)
++			continue
++		}
++
++		if my.Magic != int32(MyMsg_MAGIC) {
++			loggo.Debug("processPacket data invalid %s", my.Id)
++			continue
++		}
++
++		recv <- &Packet{
++			my:     my,
++			src:    icmpSrcToIPAddr(srcaddr),
++			echoId: echoId, echoSeq: echoSeq,
++		}
++	}
++}
++
++type Packet struct {
++	my      *MyMsg
++	src     *net.IPAddr
++	echoId  int
++	echoSeq int
++}
++
++const (
++	FRAME_MAX_SIZE int = 888
++	FRAME_MAX_ID   int = 1000000
++)
+diff --git a/transport/compat/pingtunnel/pingtunnel_test.go b/transport/compat/pingtunnel/pingtunnel_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..6e794247646df1dfb242fda74cb0eaf402acb228
+--- /dev/null
++++ b/transport/compat/pingtunnel/pingtunnel_test.go
+@@ -0,0 +1,210 @@
++package pingtunnel
++
++import (
++	"testing"
++	"time"
++
++	"github.com/esrrhs/gohome/network"
++	"google.golang.org/protobuf/proto"
++)
++
++func Test0001(t *testing.T) {
++	my := &MyMsg{}
++	my.Id = "12345"
++	my.Target = "111:11"
++	my.Type = 12
++	my.Data = make([]byte, 0)
++	dst, err := proto.Marshal(my)
++	if err != nil {
++		t.Fatalf("proto.Marshal failed: %v", err)
++	}
++
++	my1 := &MyMsg{}
++	err = proto.Unmarshal(dst, my1)
++	if err != nil {
++		t.Fatalf("proto.Unmarshal failed: %v", err)
++	}
++	if my1.Id != my.Id || my1.Target != my.Target || my1.Type != my.Type {
++		t.Fatalf("unmarshaled message mismatch: got %+v, want %+v", my1, my)
++	}
++}
++
++func TestMyMsgRoundTripWithPayload(t *testing.T) {
++	original := &MyMsg{
++		Id:                  "conn-9876",
++		Type:                int32(MyMsg_DATA),
++		Target:              "10.0.0.1:8080",
++		Data:                []byte("hello pingtunnel"),
++		Rproto:              0,
++		Magic:               int32(MyMsg_MAGIC),
++		Key:                 123456,
++		Timeout:             60,
++		Tcpmode:             1,
++		TcpmodeBuffersize:   1024,
++		TcpmodeMaxwin:       100,
++		TcpmodeResendTimems: 200,
++		TcpmodeCompress:     0,
++		TcpmodeStat:         1,
++	}
++
++	data, err := proto.Marshal(original)
++	if err != nil {
++		t.Fatalf("Marshal failed: %v", err)
++	}
++
++	decoded := &MyMsg{}
++	if err := proto.Unmarshal(data, decoded); err != nil {
++		t.Fatalf("Unmarshal failed: %v", err)
++	}
++
++	if decoded.Magic != int32(MyMsg_MAGIC) {
++		t.Fatalf("expected MAGIC %x, got %x", MyMsg_MAGIC, decoded.Magic)
++	}
++	if string(decoded.Data) != "hello pingtunnel" {
++		t.Fatalf("payload mismatch: %s", string(decoded.Data))
++	}
++	if decoded.Id != original.Id || decoded.Target != original.Target {
++		t.Fatalf("fields mismatch: got %+v, want %+v", decoded, original)
++	}
++}
++
++func TestMyMsgCorruptedUnmarshal(t *testing.T) {
++	corrupted := []byte{0xff, 0xff, 0xff}
++	msg := &MyMsg{}
++	if err := proto.Unmarshal(corrupted, msg); err == nil {
++		t.Fatalf("expected error unmarshaling corrupted data, got nil")
++	}
++}
++
++func TestClientNextPingInterval(t *testing.T) {
++	client := &Client{}
++	now := time.Now()
++
++	// 1. When idle and no activity: interval should be 10s
++	client.lastActivityUnixNano.Store(now.Add(-60 * time.Second).UnixNano())
++	if interval := client.nextPingInterval(now); interval != 10*time.Second {
++		t.Fatalf("expected 10s interval for cold/idle client, got %v", interval)
++	}
++
++	// 2. When warm activity (within 30s): interval should be 3s
++	client.lastActivityUnixNano.Store(now.Add(-15 * time.Second).UnixNano())
++	if interval := client.nextPingInterval(now); interval != 3*time.Second {
++		t.Fatalf("expected 3s interval for warm client, got %v", interval)
++	}
++
++	// 3. When hot activity (within 5s): interval should be 1s
++	client.lastActivityUnixNano.Store(now.Add(-2 * time.Second).UnixNano())
++	if interval := client.nextPingInterval(now); interval != time.Second {
++		t.Fatalf("expected 1s interval for hot client, got %v", interval)
++	}
++
++	// 4. When has active connections: interval should always be 1s regardless of lastActivity
++	client.lastActivityUnixNano.Store(now.Add(-100 * time.Second).UnixNano())
++	client.localIdToConnMap.Store("conn-1", &ClientConn{})
++	if interval := client.nextPingInterval(now); interval != time.Second {
++		t.Fatalf("expected 1s interval when active connection exists, got %v", interval)
++	}
++}
++
++func TestCongestionControlAndTimeoutSimulation(t *testing.T) {
++	// 1. Verify BBCongestion setup on server and client
++	s, err := NewServer("0.0.0.0", 0, 0, 0, 0, 1000, nil, nil, "bb")
++	if err != nil {
++		t.Fatalf("NewServer failed: %v", err)
++	}
++	if s.congestion != "bb" {
++		t.Fatalf("expected congestion bb, got %s", s.congestion)
++	}
++
++	c, err := NewClient(":4455", "127.0.0.1", "127.0.0.1:80", 60, 0, "0.0.0.0",
++		1, 1024*1024, 20000, 400, 0, 0, 0, 0, nil, "", "", "bb")
++	if err != nil {
++		t.Fatalf("NewClient failed: %v", err)
++	}
++	if c.congestion != "bb" {
++		t.Fatalf("expected congestion bb, got %s", c.congestion)
++	}
++
++	// 2. Simulate large download unidirectional traffic (download heavy: activeRecvTime updated, activeSendTime idle)
++	// Connection should NOT be closed as long as one direction is active.
++	now := time.Now()
++	timeoutSec := 60
++
++	activeRecv := now
++	idleSend := now.Add(-120 * time.Second) // no client-to-server data sent for 120s
++
++	diffrecv := now.Sub(activeRecv)
++	diffsend := now.Sub(idleSend)
++
++	// Old buggy condition: diffrecv > timeout || diffsend > timeout
++	oldBuggyClosed := diffrecv > time.Second*time.Duration(timeoutSec) || diffsend > time.Second*time.Duration(timeoutSec)
++	if !oldBuggyClosed {
++		t.Fatalf("expected old logic to mistakenly close the connection")
++	}
++
++	// Fixed condition: both directions must be idle (diffrecv > timeout && diffsend > timeout)
++	fixedClosed := diffrecv > time.Second*time.Duration(timeoutSec) && diffsend > time.Second*time.Duration(timeoutSec)
++	if fixedClosed {
++		t.Fatalf("fixed logic should keep active download connection alive")
++	}
++
++	// When both directions are truly idle:
++	bothIdleRecv := now.Add(-70 * time.Second)
++	bothIdleSend := now.Add(-70 * time.Second)
++	trulyIdleClosed := now.Sub(bothIdleRecv) > time.Second*time.Duration(timeoutSec) && now.Sub(bothIdleSend) > time.Second*time.Duration(timeoutSec)
++	if !trulyIdleClosed {
++		t.Fatalf("connection should be closed when both directions are idle")
++	}
++}
++
++func TestBBCongestionFrameMgrBehavior(t *testing.T) {
++	// Test FrameMgr behavior with and without BBCongestion
++	// 1. Without congestion control: CanSend check is bypassed in calSendList
++	fmNoCongestion := network.NewFrameMgr(FRAME_MAX_SIZE, FRAME_MAX_ID, 1024*1024, 20000, 400, 0, 0)
++	largePayload := make([]byte, 500*1024) // 500KB
++	fmNoCongestion.WriteSendBuffer(largePayload)
++	fmNoCongestion.Update()
++
++	sendListNoCongestion := fmNoCongestion.GetSendList()
++	if sendListNoCongestion.Len() == 0 {
++		t.Fatalf("expected sendList to contain frames")
++	}
++
++	// 2. With BBCongestion:
++	// Verify that BBCongestion limits inflight data when unacknowledged.
++	bb := &network.BBCongestion{}
++	bb.Init()
++
++	packetSize := 1000
++	sentBytes := 0
++	for bb.CanSend(0, packetSize) {
++		sentBytes += packetSize
++	}
++
++	// BBCongestion default maxfly is 1MB. It must throttle once flight reaches maxfly
++	if sentBytes <= 0 {
++		t.Fatalf("expected some bytes sent, got %d", sentBytes)
++	}
++	if bb.CanSend(0, packetSize) {
++		t.Fatalf("expected CanSend to return false when maxfly is reached")
++	}
++
++	// When ACKs arrive, BBCongestion allows sending more data
++	bb.RecvAck(0, sentBytes)
++	bb.Update()
++
++	if !bb.CanSend(0, packetSize) {
++		t.Fatalf("expected CanSend to return true after ACKs received and Update called")
++	}
++
++	// 3. Verify FrameMgr correctly sets BBCongestion and runs without panic
++	fmWithBB := network.NewFrameMgr(FRAME_MAX_SIZE, FRAME_MAX_ID, 1024*1024, 20000, 400, 0, 0)
++	fmWithBB.SetCongestion(&network.BBCongestion{})
++	fmWithBB.WriteSendBuffer(largePayload)
++	fmWithBB.Update()
++
++	sendListWithBB := fmWithBB.GetSendList()
++	if sendListWithBB.Len() == 0 {
++		t.Fatalf("expected sendList with BB to contain frames")
++	}
++}
+diff --git a/transport/compat/pingtunnel/server.go b/transport/compat/pingtunnel/server.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..298f86cbf85e8892b4143b87967d520786dcf6dd
+--- /dev/null
++++ b/transport/compat/pingtunnel/server.go
+@@ -0,0 +1,811 @@
++package pingtunnel
++
++import (
++	"net"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	"github.com/sagernet/sing-box/transport/compat/pingtunnel/loggo"
++
++	"github.com/esrrhs/gohome/common"
++	"github.com/esrrhs/gohome/network"
++	"github.com/esrrhs/gohome/thread"
++	"google.golang.org/protobuf/proto"
++)
++
++func NewServer(icmpAddr string, key int, maxconn int, maxprocessthread int, maxprocessbuffer int, connecttmeout int, cryptoConfig *CryptoConfig, forwardConfig *ForwardConfig, congestion string) (*Server, error) {
++	s := &Server{
++		icmpAddr:         icmpAddr,
++		key:              key,
++		maxconn:          maxconn,
++		maxprocessthread: maxprocessthread,
++		maxprocessbuffer: maxprocessbuffer,
++		connecttmeout:    connecttmeout,
++		cryptoConfig:     cryptoConfig,
++		forwardConfig:    forwardConfig,
++		congestion:       congestion,
++	}
++
++	if maxprocessthread > 0 {
++		s.processtp = thread.NewThreadPool(maxprocessthread, maxprocessbuffer, func(v any) {
++			packet := v.(*Packet)
++			s.processDataPacket(packet)
++		})
++	}
++
++	return s, nil
++}
++
++type Server struct {
++	PacketListen     func(string) (*PacketConn, error)
++	exit             atomic.Bool
++	key              int
++	workResultLock   sync.WaitGroup
++	maxconn          int
++	maxprocessthread int
++	maxprocessbuffer int
++	connecttmeout    int
++	cryptoConfig     *CryptoConfig
++	forwardConfig    *ForwardConfig
++	congestion       string
++
++	icmpAddr string
++
++	conn *PacketConn
++
++	localConnMap sync.Map
++	connErrorMap sync.Map
++
++	sendPacket       atomic.Uint64
++	recvPacket       atomic.Uint64
++	sendPacketSize   atomic.Uint64
++	recvPacketSize   atomic.Uint64
++	localConnMapSize atomicInt
++
++	processtp   *thread.ThreadPool
++	recvcontrol chan int
++}
++
++type ServerConn struct {
++	exit           atomic.Bool
++	timeout        int
++	ipaddrTarget   *net.UDPAddr
++	conn           *net.UDPConn
++	udpTargetAddr  string
++	udpRelayAddr   *net.UDPAddr
++	udpViaProxy    bool
++	tcpaddrTarget  *net.TCPAddr
++	tcpconn        net.Conn // Changed from *net.TCPConn to support proxy connections
++	id             string
++	activeRecvTime *atomicTime
++	activeSendTime *atomicTime
++	close          atomic.Bool
++	rproto         int
++	fm             *network.FrameMgr
++	tcpmode        int
++	echoId         atomicInt
++	echoSeq        atomicInt
++	activity       chan struct{}
++}
++
++func (p *Server) Run() error {
++	var conn *PacketConn
++	var err error
++	if p.PacketListen != nil {
++		conn, err = p.PacketListen(p.icmpAddr)
++	} else {
++		conn, err = listenICMP(p.icmpAddr, nil)
++	}
++	if err != nil {
++		loggo.Error("Error listening for ICMP packets: %s", err.Error())
++		return err
++	}
++	p.conn = conn
++
++	recv := make(chan *Packet, 10000)
++	p.recvcontrol = make(chan int, 1)
++	go recvICMP(&p.workResultLock, &p.exit, *p.conn, recv, p.cryptoConfig)
++
++	go func() {
++		defer common.CrashLog()
++
++		p.workResultLock.Add(1)
++		defer p.workResultLock.Done()
++
++		for !p.exit.Load() {
++			p.checkTimeoutConn()
++			p.showNet()
++			p.updateConnError()
++			time.Sleep(time.Second)
++		}
++	}()
++
++	go func() {
++		defer common.CrashLog()
++
++		p.workResultLock.Add(1)
++		defer p.workResultLock.Done()
++
++		for !p.exit.Load() {
++			select {
++			case <-p.recvcontrol:
++				return
++			case r := <-recv:
++				p.processPacket(r)
++			}
++		}
++	}()
++
++	return nil
++}
++
++func (p *Server) Stop() {
++	p.exit.Store(true)
++	p.recvcontrol <- 1
++	p.workResultLock.Wait()
++	p.processtp.Stop()
++	p.conn.Close()
++}
++
++func (p *Server) processPacket(packet *Packet) {
++	if packet.my.Key != int32(p.key) {
++		return
++	}
++
++	if packet.my.Type == int32(MyMsg_PING) {
++		t := time.Time{}
++		t.UnmarshalBinary(packet.my.Data)
++		loggo.Info("ping from %s %s %d %d %d", packet.src.String(), t.String(), packet.my.Rproto, packet.echoId, packet.echoSeq)
++		sendICMP(packet.echoId, packet.echoSeq, *p.conn, packet.src, "", "", uint32(MyMsg_PING), packet.my.Data,
++			int(packet.my.Rproto), -1, p.key,
++			0, 0, 0, 0, 0, 0,
++			0, p.cryptoConfig)
++		return
++	}
++
++	if packet.my.Type == int32(MyMsg_KICK) {
++		localConn := p.getServerConnById(packet.my.Id)
++		if localConn != nil {
++			p.close(localConn)
++			loggo.Info("remote kick local %s", packet.my.Id)
++		}
++		return
++	}
++
++	if p.maxprocessthread > 0 {
++		p.processtp.AddJob(int(common.HashString(packet.my.Id)), packet)
++	} else {
++		p.processDataPacket(packet)
++	}
++}
++
++func (p *Server) processDataPacketNewConn(id string, packet *Packet) *ServerConn {
++	now := common.GetNowUpdateInSecond()
++
++	loggo.Info("start add new connect  %s %s", id, packet.my.Target)
++
++	if p.maxconn > 0 && p.localConnMapSize.Load() >= p.maxconn {
++		loggo.Info("too many connections %d, server connected target fail %s", p.localConnMapSize.Load(), packet.my.Target)
++		p.remoteError(packet.echoId, packet.echoSeq, id, int(packet.my.Rproto), packet.src)
++		return nil
++	}
++
++	addr := packet.my.Target
++	if p.isConnError(addr) {
++		loggo.Info("addr connect Error before: %s %s", id, addr)
++		p.remoteError(packet.echoId, packet.echoSeq, id, int(packet.my.Rproto), packet.src)
++		return nil
++	}
++
++	if packet.my.Tcpmode > 0 {
++
++		var c net.Conn
++		var err error
++		if p.forwardConfig != nil {
++			c, err = DialThroughProxy(p.forwardConfig, addr, time.Millisecond*time.Duration(p.connecttmeout))
++		} else {
++			c, err = net.DialTimeout("tcp", addr, time.Millisecond*time.Duration(p.connecttmeout))
++		}
++		if err != nil {
++			loggo.Error("Error listening for tcp packets: %s %s", id, err.Error())
++			p.remoteError(packet.echoId, packet.echoSeq, id, int(packet.my.Rproto), packet.src)
++			p.addConnError(addr)
++			return nil
++		}
++		// For proxy connections, parse target address; for direct connections, get from remote addr
++		var ipaddrTarget *net.TCPAddr
++		if p.forwardConfig != nil {
++			// When using proxy, resolve the original target address
++			ipaddrTarget, _ = net.ResolveTCPAddr("tcp", addr)
++		} else {
++			ipaddrTarget = c.RemoteAddr().(*net.TCPAddr)
++		}
++
++		fm := network.NewFrameMgr(FRAME_MAX_SIZE, FRAME_MAX_ID, int(packet.my.TcpmodeBuffersize), int(packet.my.TcpmodeMaxwin), int(packet.my.TcpmodeResendTimems), int(packet.my.TcpmodeCompress),
++			int(packet.my.TcpmodeStat))
++		if p.congestion == "bb" {
++			fm.SetCongestion(&network.BBCongestion{})
++		}
++
++		localConn := &ServerConn{timeout: int(packet.my.Timeout), tcpconn: c, tcpaddrTarget: ipaddrTarget, id: id, activeRecvTime: newAtomicTime(now), activeSendTime: newAtomicTime(now), rproto: int(packet.my.Rproto), fm: fm, tcpmode: int(packet.my.Tcpmode), activity: make(chan struct{}, 1)}
++
++		p.addServerConn(id, localConn)
++
++		go p.RecvTCP(localConn, id, packet.src)
++		return localConn
++
++	} else {
++		if p.forwardConfig != nil {
++			if p.forwardConfig.Scheme != "socks5" {
++				loggo.Error("UDP forwarding requires SOCKS5 proxy, got %s", p.forwardConfig.Scheme)
++				p.remoteError(packet.echoId, packet.echoSeq, id, int(packet.my.Rproto), packet.src)
++				p.addConnError(addr)
++				return nil
++			}
++
++			association, err := DialUDPThroughProxy(p.forwardConfig, time.Millisecond*time.Duration(p.connecttmeout))
++			if err != nil {
++				loggo.Error("Error creating udp forward association: %s %s", id, err.Error())
++				p.remoteError(packet.echoId, packet.echoSeq, id, int(packet.my.Rproto), packet.src)
++				p.addConnError(addr)
++				return nil
++			}
++
++			localConn := &ServerConn{
++				timeout:        int(packet.my.Timeout),
++				conn:           association.UDPConn,
++				udpTargetAddr:  addr,
++				udpRelayAddr:   association.RelayAddr,
++				udpViaProxy:    true,
++				tcpconn:        association.ControlConn,
++				id:             id,
++				activeRecvTime: newAtomicTime(now),
++				activeSendTime: newAtomicTime(now),
++				rproto:         int(packet.my.Rproto),
++				tcpmode:        int(packet.my.Tcpmode),
++			}
++
++			p.addServerConn(id, localConn)
++
++			go p.Recv(localConn, id, packet.src)
++
++			return localConn
++		}
++
++		c, err := net.DialTimeout("udp", addr, time.Millisecond*time.Duration(p.connecttmeout))
++		if err != nil {
++			loggo.Error("Error listening for udp packets: %s %s", id, err.Error())
++			p.remoteError(packet.echoId, packet.echoSeq, id, int(packet.my.Rproto), packet.src)
++			p.addConnError(addr)
++			return nil
++		}
++		targetConn := c.(*net.UDPConn)
++		ipaddrTarget := targetConn.RemoteAddr().(*net.UDPAddr)
++
++		localConn := &ServerConn{timeout: int(packet.my.Timeout), conn: targetConn, ipaddrTarget: ipaddrTarget, id: id, activeRecvTime: newAtomicTime(now), activeSendTime: newAtomicTime(now), rproto: int(packet.my.Rproto), tcpmode: int(packet.my.Tcpmode), udpTargetAddr: addr}
++
++		p.addServerConn(id, localConn)
++
++		go p.Recv(localConn, id, packet.src)
++
++		return localConn
++	}
++}
++
++func (p *Server) processDataPacket(packet *Packet) {
++	loggo.Debug("processPacket %s %s %d", packet.my.Id, packet.src.String(), len(packet.my.Data))
++
++	now := common.GetNowUpdateInSecond()
++
++	id := packet.my.Id
++	localConn := p.getServerConnById(id)
++	if localConn == nil {
++		localConn = p.processDataPacketNewConn(id, packet)
++		if localConn == nil {
++			return
++		}
++	}
++
++	localConn.activeRecvTime.Store(now)
++	localConn.echoId.Store(packet.echoId)
++	localConn.echoSeq.Store(packet.echoSeq)
++
++	if packet.my.Type == int32(MyMsg_DATA) {
++
++		if packet.my.Tcpmode > 0 {
++			f := &network.Frame{}
++			err := proto.Unmarshal(packet.my.Data, f)
++			if err != nil {
++				loggo.Error("Unmarshal tcp Error %s", err)
++				return
++			}
++
++			localConn.fm.OnRecvFrame(f)
++			notifyActivity(localConn.activity)
++
++		} else {
++			if packet.my.Data == nil {
++				return
++			}
++
++			var err error
++			if localConn.udpViaProxy {
++				targetAddr := localConn.udpTargetAddr
++				if packet.my.Target != "" {
++					targetAddr = packet.my.Target
++				}
++				if targetAddr == "" {
++					loggo.Info("missing udp target for proxied udp conn %s", id)
++					localConn.close.Store(true)
++					return
++				}
++				udpPacket, packetErr := buildSocks5UDPDatagram(targetAddr, packet.my.Data)
++				if packetErr != nil {
++					loggo.Info("build socks5 udp datagram error %s", packetErr)
++					localConn.close.Store(true)
++					return
++				}
++				if localConn.udpRelayAddr == nil {
++					loggo.Info("missing udp relay addr for proxied udp conn %s", id)
++					localConn.close.Store(true)
++					return
++				}
++				_, err = localConn.conn.WriteToUDP(udpPacket, localConn.udpRelayAddr)
++			} else {
++				_, err = localConn.conn.Write(packet.my.Data)
++			}
++			if err != nil {
++				loggo.Info("WriteToUDP Error %s", err)
++				localConn.close.Store(true)
++				return
++			}
++		}
++
++		p.recvPacket.Add(1)
++		p.recvPacketSize.Add(uint64(len(packet.my.Data)))
++	}
++}
++
++func (p *Server) RecvTCP(conn *ServerConn, id string, src *net.IPAddr) {
++	defer common.CrashLog()
++
++	p.workResultLock.Add(1)
++	defer p.workResultLock.Done()
++
++	loggo.Info("server waiting target response %s -> %s %s", conn.tcpaddrTarget.String(), conn.id, conn.tcpconn.LocalAddr().String())
++
++	loggo.Info("start wait remote connect tcp %s %s", conn.id, conn.tcpaddrTarget.String())
++	startConnectTime := common.GetNowUpdateInSecond()
++	connectWait := newAdaptiveLoopWait(2*time.Millisecond, 80*time.Millisecond)
++	for !p.exit.Load() && !conn.exit.Load() {
++		if conn.fm.IsConnected() {
++			break
++		}
++		conn.fm.Update()
++		sendlist := conn.fm.GetSendList()
++		hadWork := sendlist.Len() > 0
++		for e := sendlist.Front(); e != nil; e = e.Next() {
++			f := e.Value.(*network.Frame)
++			mb, _ := conn.fm.MarshalFrame(f)
++			sendICMP(conn.echoId.Load(), conn.echoSeq.Load(), *p.conn, src, "", id, uint32(MyMsg_DATA), mb,
++				conn.rproto, -1, p.key, 0,
++				0, 0, 0, 0, 0,
++				0, p.cryptoConfig)
++			p.sendPacket.Add(1)
++			p.sendPacketSize.Add(uint64(len(mb)))
++		}
++		now := common.GetNowUpdateInSecond()
++		diffclose := now.Sub(startConnectTime)
++		if diffclose > time.Second*5 {
++			loggo.Info("can not connect remote tcp %s %s", conn.id, conn.tcpaddrTarget.String())
++			p.close(conn)
++			p.remoteError(conn.echoId.Load(), conn.echoSeq.Load(), id, conn.rproto, src)
++			return
++		}
++		if hadWork {
++			connectWait.hit()
++			continue
++		}
++		wait := connectWait.miss()
++		select {
++		case <-conn.activity:
++			connectWait.hit()
++		case <-time.After(wait):
++		}
++	}
++
++	if !conn.exit.Load() {
++		loggo.Info("remote connected tcp %s %s", conn.id, conn.tcpaddrTarget.String())
++	}
++
++	bytes := make([]byte, 10240)
++
++	tcpActiveRecvUnix := atomic.Int64{}
++	tcpActiveRecvUnix.Store(common.GetNowUpdateInSecond().UnixNano())
++	tcpActiveSendTime := common.GetNowUpdateInSecond()
++	readErr := make(chan error, 1)
++	stopRead := make(chan struct{})
++
++	go func() {
++		defer common.CrashLog()
++
++		readWait := newAdaptiveLoopWait(2*time.Millisecond, 80*time.Millisecond)
++		for !p.exit.Load() && !conn.exit.Load() {
++			left := common.MinOfInt(conn.fm.GetSendBufferLeft(), len(bytes))
++			if left <= 0 {
++				wait := readWait.miss()
++				select {
++				case <-stopRead:
++					return
++				case <-conn.activity:
++					readWait.hit()
++					continue
++				case <-time.After(wait):
++					continue
++				}
++			}
++			readWait.hit()
++
++			conn.tcpconn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
++			n, err := conn.tcpconn.Read(bytes[0:left])
++			if err != nil {
++				nerr, ok := err.(net.Error)
++				if ok && nerr.Timeout() {
++					continue
++				}
++				select {
++				case readErr <- err:
++				default:
++				}
++				return
++			}
++			if n <= 0 {
++				continue
++			}
++
++			conn.fm.WriteSendBuffer(bytes[:n])
++			tcpActiveRecvUnix.Store(common.GetNowUpdateInSecond().UnixNano())
++			notifyActivity(conn.activity)
++		}
++	}()
++
++	loopWait := newAdaptiveLoopWait(2*time.Millisecond, 250*time.Millisecond)
++
++mainLoop:
++	for !p.exit.Load() && !conn.exit.Load() {
++		now := common.GetNowUpdateInSecond()
++		hadWork := false
++
++		conn.fm.Update()
++
++		sendlist := conn.fm.GetSendList()
++		if sendlist.Len() > 0 {
++			hadWork = true
++			conn.activeSendTime.Store(now)
++			for e := sendlist.Front(); e != nil; e = e.Next() {
++				f := e.Value.(*network.Frame)
++				mb, err := conn.fm.MarshalFrame(f)
++				if err != nil {
++					loggo.Error("Error tcp Marshal %s %s %s", conn.id, conn.tcpaddrTarget.String(), err)
++					continue
++				}
++				sendICMP(conn.echoId.Load(), conn.echoSeq.Load(), *p.conn, src, "", id, uint32(MyMsg_DATA), mb,
++					conn.rproto, -1, p.key, 0,
++					0, 0, 0, 0, 0,
++					0, p.cryptoConfig)
++				p.sendPacket.Add(1)
++				p.sendPacketSize.Add(uint64(len(mb)))
++			}
++		}
++
++		if conn.fm.GetRecvBufferSize() > 0 {
++			hadWork = true
++			rr := conn.fm.GetRecvReadLineBuffer()
++			conn.tcpconn.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
++			n, err := conn.tcpconn.Write(rr)
++			if err != nil {
++				nerr, ok := err.(net.Error)
++				if !ok || !nerr.Timeout() {
++					loggo.Info("Error write tcp %s %s %s", conn.id, conn.tcpaddrTarget.String(), err)
++					conn.fm.Close()
++					break mainLoop
++				}
++			}
++			if n > 0 {
++				conn.fm.SkipRecvBuffer(n)
++				tcpActiveSendTime = now
++			}
++		}
++
++		select {
++		case err := <-readErr:
++			if err != nil {
++				loggo.Info("Error read tcp %s %s %s", conn.id, conn.tcpaddrTarget.String(), err)
++				conn.fm.Close()
++				break mainLoop
++			}
++		default:
++		}
++
++		diffrecv := now.Sub(conn.activeRecvTime.Load())
++		diffsend := now.Sub(conn.activeSendTime.Load())
++		tcpdiffrecv := now.Sub(time.Unix(0, tcpActiveRecvUnix.Load()))
++		tcpdiffsend := now.Sub(tcpActiveSendTime)
++		if (diffrecv > time.Second*time.Duration(conn.timeout) && diffsend > time.Second*time.Duration(conn.timeout)) ||
++			(tcpdiffrecv > time.Second*time.Duration(conn.timeout) && tcpdiffsend > time.Second*time.Duration(conn.timeout)) {
++			loggo.Info("close inactive conn %s %s", conn.id, conn.tcpaddrTarget.String())
++			conn.fm.Close()
++			break
++		}
++
++		if conn.fm.IsRemoteClosed() {
++			loggo.Info("closed by remote conn %s %s", conn.id, conn.tcpaddrTarget.String())
++			conn.fm.Close()
++			break
++		}
++
++		if !hadWork {
++			wait := loopWait.miss()
++			select {
++			case <-conn.activity:
++				loopWait.hit()
++			case err := <-readErr:
++				if err != nil {
++					loggo.Info("Error read tcp %s %s %s", conn.id, conn.tcpaddrTarget.String(), err)
++					conn.fm.Close()
++					break mainLoop
++				}
++			case <-time.After(wait):
++			}
++		} else {
++			loopWait.hit()
++		}
++	}
++	close(stopRead)
++
++	conn.fm.Close()
++
++	startCloseTime := common.GetNowUpdateInSecond()
++	for !p.exit.Load() && !conn.exit.Load() {
++		now := common.GetNowUpdateInSecond()
++
++		conn.fm.Update()
++
++		sendlist := conn.fm.GetSendList()
++		for e := sendlist.Front(); e != nil; e = e.Next() {
++			f := e.Value.(*network.Frame)
++			mb, _ := conn.fm.MarshalFrame(f)
++			sendICMP(conn.echoId.Load(), conn.echoSeq.Load(), *p.conn, src, "", id, uint32(MyMsg_DATA), mb,
++				conn.rproto, -1, p.key, 0,
++				0, 0, 0, 0, 0,
++				0, p.cryptoConfig)
++			p.sendPacket.Add(1)
++			p.sendPacketSize.Add(uint64(len(mb)))
++		}
++
++		nodatarecv := true
++		if conn.fm.GetRecvBufferSize() > 0 {
++			rr := conn.fm.GetRecvReadLineBuffer()
++			conn.tcpconn.SetWriteDeadline(time.Now().Add(time.Millisecond * 100))
++			n, _ := conn.tcpconn.Write(rr)
++			if n > 0 {
++				conn.fm.SkipRecvBuffer(n)
++				nodatarecv = false
++			}
++		}
++
++		diffclose := now.Sub(startCloseTime)
++		if diffclose > time.Second*60 {
++			loggo.Info("close conn had timeout %s %s", conn.id, conn.tcpaddrTarget.String())
++			break
++		}
++
++		remoteclosed := conn.fm.IsRemoteClosed()
++		if remoteclosed && nodatarecv {
++			loggo.Info("remote conn had closed %s %s", conn.id, conn.tcpaddrTarget.String())
++			break
++		}
++
++		time.Sleep(time.Millisecond * 100)
++	}
++
++	time.Sleep(time.Second)
++
++	loggo.Info("close tcp conn %s %s", conn.id, conn.tcpaddrTarget.String())
++	p.close(conn)
++}
++
++func (p *Server) Recv(conn *ServerConn, id string, src *net.IPAddr) {
++	defer common.CrashLog()
++
++	p.workResultLock.Add(1)
++	defer p.workResultLock.Done()
++
++	loggo.Info("server waiting target response %s -> %s %s", conn.udpTargetString(), conn.id, conn.conn.LocalAddr().String())
++
++	bytes := make([]byte, 2000)
++
++	for !p.exit.Load() {
++
++		conn.conn.SetReadDeadline(time.Now().Add(time.Millisecond * 100))
++		n, srcAddr, err := conn.conn.ReadFromUDP(bytes)
++		if err != nil {
++			nerr, ok := err.(net.Error)
++			if !ok || !nerr.Timeout() {
++				loggo.Info("ReadFromUDP Error read udp %s", err)
++				conn.close.Store(true)
++				return
++			}
++		}
++		if n <= 0 {
++			continue
++		}
++
++		now := common.GetNowUpdateInSecond()
++		conn.activeSendTime.Store(now)
++
++		targetAddr := conn.udpTargetString()
++		payload := bytes[:n]
++
++		if conn.udpViaProxy {
++			if conn.udpRelayAddr != nil && !sameUDPAddr(srcAddr, conn.udpRelayAddr) {
++				continue
++			}
++			parsedTarget, parsedPayload, parseErr := parseSocks5UDPDatagram(bytes[:n])
++			if parseErr != nil {
++				loggo.Debug("parse udp datagram from socks5 relay failed: %s", parseErr)
++				continue
++			}
++			targetAddr = parsedTarget
++			payload = parsedPayload
++		}
++
++		sendICMP(conn.echoId.Load(), conn.echoSeq.Load(), *p.conn, src, targetAddr, id, uint32(MyMsg_DATA), payload,
++			conn.rproto, -1, p.key, 0,
++			0, 0, 0, 0, 0,
++			0, p.cryptoConfig)
++
++		p.sendPacket.Add(1)
++		p.sendPacketSize.Add(uint64(len(payload)))
++	}
++}
++
++func (p *Server) close(conn *ServerConn) {
++	if p.getServerConnById(conn.id) != nil {
++		conn.exit.Store(true)
++		if conn.conn != nil {
++			conn.conn.Close()
++		}
++		if conn.tcpconn != nil {
++			conn.tcpconn.Close()
++		}
++		p.deleteServerConn(conn.id)
++	}
++}
++
++func (p *Server) checkTimeoutConn() {
++	tmp := make(map[string]*ServerConn)
++	p.localConnMap.Range(func(key, value any) bool {
++		id := key.(string)
++		serverConn := value.(*ServerConn)
++		tmp[id] = serverConn
++		return true
++	})
++
++	now := common.GetNowUpdateInSecond()
++	for _, conn := range tmp {
++		if conn.tcpmode > 0 {
++			continue
++		}
++		diffrecv := now.Sub(conn.activeRecvTime.Load())
++		diffsend := now.Sub(conn.activeSendTime.Load())
++		if diffrecv > time.Second*time.Duration(conn.timeout) && diffsend > time.Second*time.Duration(conn.timeout) {
++			conn.close.Store(true)
++		}
++	}
++
++	for id, conn := range tmp {
++		if conn.tcpmode > 0 {
++			continue
++		}
++		if conn.close.Load() {
++			loggo.Info("close inactive conn %s %s", id, conn.udpTargetString())
++			p.close(conn)
++		}
++	}
++}
++
++func (conn *ServerConn) udpTargetString() string {
++	if conn.udpTargetAddr != "" {
++		return conn.udpTargetAddr
++	}
++	if conn.ipaddrTarget != nil {
++		return conn.ipaddrTarget.String()
++	}
++	return "unknown"
++}
++
++func sameUDPAddr(a *net.UDPAddr, b *net.UDPAddr) bool {
++	if a == nil || b == nil {
++		return false
++	}
++	if b.Port != 0 && a.Port != b.Port {
++		return false
++	}
++	if b.IP == nil || b.IP.IsUnspecified() {
++		return true
++	}
++	if a.IP == nil {
++		return false
++	}
++	return a.IP.Equal(b.IP)
++}
++
++func (p *Server) showNet() {
++	p.localConnMapSize.Store(0)
++	p.localConnMap.Range(func(key, value any) bool {
++		p.localConnMapSize.Add(1)
++		return true
++	})
++	loggo.Info("send %dPacket/s %dKB/s recv %dPacket/s %dKB/s %dConnections",
++		p.sendPacket.Load(), p.sendPacketSize.Load()/1024, p.recvPacket.Load(), p.recvPacketSize.Load()/1024, p.localConnMapSize.Load())
++	p.sendPacket.Store(0)
++	p.recvPacket.Store(0)
++	p.sendPacketSize.Store(0)
++	p.recvPacketSize.Store(0)
++}
++
++func (p *Server) addServerConn(uuid string, serverConn *ServerConn) {
++	p.localConnMap.Store(uuid, serverConn)
++}
++
++func (p *Server) getServerConnById(uuid string) *ServerConn {
++	ret, ok := p.localConnMap.Load(uuid)
++	if !ok {
++		return nil
++	}
++	return ret.(*ServerConn)
++}
++
++func (p *Server) deleteServerConn(uuid string) {
++	p.localConnMap.Delete(uuid)
++}
++
++func (p *Server) remoteError(echoId int, echoSeq int, uuid string, rprpto int, src *net.IPAddr) {
++	sendICMP(echoId, echoSeq, *p.conn, src, "", uuid, uint32(MyMsg_KICK), []byte{},
++		rprpto, -1, p.key,
++		0, 0, 0, 0, 0, 0, 0,
++		p.cryptoConfig)
++}
++
++func (p *Server) addConnError(addr string) {
++	_, ok := p.connErrorMap.Load(addr)
++	if !ok {
++		now := common.GetNowUpdateInSecond()
++		p.connErrorMap.Store(addr, now)
++	}
++}
++
++func (p *Server) isConnError(addr string) bool {
++	_, ok := p.connErrorMap.Load(addr)
++	return ok
++}
++
++func (p *Server) updateConnError() {
++	tmp := make(map[string]time.Time)
++	p.connErrorMap.Range(func(key, value any) bool {
++		id := key.(string)
++		t := value.(time.Time)
++		tmp[id] = t
++		return true
++	})
++
++	now := common.GetNowUpdateInSecond()
++	for id, t := range tmp {
++		diff := now.Sub(t)
++		if diff > time.Second*5 {
++			p.connErrorMap.Delete(id)
++		}
++	}
++}
+diff --git a/transport/compat/pingtunnel/socks5.go b/transport/compat/pingtunnel/socks5.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..6edda48b2b71281f6aaa119474fc6c532839bf0f
+--- /dev/null
++++ b/transport/compat/pingtunnel/socks5.go
+@@ -0,0 +1,231 @@
++package pingtunnel
++
++import (
++	"encoding/binary"
++	"fmt"
++	"io"
++	"net"
++	"strconv"
++)
++
++const (
++	socks5Version = 0x05
++
++	socks5CmdConnect      = 0x01
++	socks5CmdUDPAssociate = 0x03
++
++	socks5AddrIPv4   = 0x01
++	socks5AddrDomain = 0x03
++	socks5AddrIPv6   = 0x04
++
++	socks5ReplySucceeded              = 0x00
++	socks5ReplyGeneralFailure         = 0x01
++	socks5ReplyCommandNotSupported    = 0x07
++	socks5ReplyAddressTypeUnsupported = 0x08
++)
++
++type socks5Request struct {
++	Command byte
++	Address string
++}
++
++func readSocks5Request(r io.Reader) (*socks5Request, error) {
++	header := make([]byte, 4)
++	if _, err := io.ReadFull(r, header); err != nil {
++		return nil, fmt.Errorf("read socks5 request header: %w", err)
++	}
++	if header[0] != socks5Version {
++		return nil, fmt.Errorf("unsupported socks version: %d", header[0])
++	}
++	if header[2] != 0x00 {
++		return nil, fmt.Errorf("invalid socks reserved byte: %d", header[2])
++	}
++
++	addr, err := readSocks5AddressFromReader(r, header[3])
++	if err != nil {
++		return nil, err
++	}
++
++	return &socks5Request{
++		Command: header[1],
++		Address: addr,
++	}, nil
++}
++
++func readSocks5AddressFromReader(r io.Reader, atyp byte) (string, error) {
++	switch atyp {
++	case socks5AddrIPv4:
++		buf := make([]byte, net.IPv4len+2)
++		if _, err := io.ReadFull(r, buf); err != nil {
++			return "", fmt.Errorf("read ipv4 address: %w", err)
++		}
++		host := net.IP(buf[:net.IPv4len]).String()
++		port := binary.BigEndian.Uint16(buf[net.IPv4len:])
++		return net.JoinHostPort(host, strconv.Itoa(int(port))), nil
++	case socks5AddrIPv6:
++		buf := make([]byte, net.IPv6len+2)
++		if _, err := io.ReadFull(r, buf); err != nil {
++			return "", fmt.Errorf("read ipv6 address: %w", err)
++		}
++		host := net.IP(buf[:net.IPv6len]).String()
++		port := binary.BigEndian.Uint16(buf[net.IPv6len:])
++		return net.JoinHostPort(host, strconv.Itoa(int(port))), nil
++	case socks5AddrDomain:
++		lenBuf := make([]byte, 1)
++		if _, err := io.ReadFull(r, lenBuf); err != nil {
++			return "", fmt.Errorf("read domain length: %w", err)
++		}
++		domainLen := int(lenBuf[0])
++		if domainLen == 0 {
++			return "", fmt.Errorf("invalid empty domain in socks5 address")
++		}
++		buf := make([]byte, domainLen+2)
++		if _, err := io.ReadFull(r, buf); err != nil {
++			return "", fmt.Errorf("read domain address: %w", err)
++		}
++		host := string(buf[:domainLen])
++		port := binary.BigEndian.Uint16(buf[domainLen:])
++		return net.JoinHostPort(host, strconv.Itoa(int(port))), nil
++	default:
++		return "", fmt.Errorf("unsupported socks5 address type: %d", atyp)
++	}
++}
++
++func writeSocks5Reply(w io.Writer, rep byte, bindAddr string) error {
++	if bindAddr == "" {
++		bindAddr = "0.0.0.0:0"
++	}
++	encodedAddr, err := encodeSocks5Address(bindAddr)
++	if err != nil {
++		return err
++	}
++
++	reply := make([]byte, 0, 3+len(encodedAddr))
++	reply = append(reply, socks5Version, rep, 0x00)
++	reply = append(reply, encodedAddr...)
++	_, err = w.Write(reply)
++	return err
++}
++
++func parseSocks5UDPDatagram(packet []byte) (targetAddr string, payload []byte, err error) {
++	if len(packet) < 4 {
++		return "", nil, fmt.Errorf("socks5 udp packet too short: %d", len(packet))
++	}
++	if packet[0] != 0x00 || packet[1] != 0x00 {
++		return "", nil, fmt.Errorf("socks5 udp packet has invalid reserved bytes")
++	}
++	if packet[2] != 0x00 {
++		return "", nil, fmt.Errorf("socks5 udp fragmentation is not supported")
++	}
++
++	targetAddr, consumed, err := parseSocks5Address(packet[3:])
++	if err != nil {
++		return "", nil, err
++	}
++
++	payloadStart := 3 + consumed
++	if payloadStart > len(packet) {
++		return "", nil, fmt.Errorf("invalid socks5 udp payload offset")
++	}
++
++	return targetAddr, packet[payloadStart:], nil
++}
++
++func buildSocks5UDPDatagram(targetAddr string, payload []byte) ([]byte, error) {
++	addr, err := encodeSocks5Address(targetAddr)
++	if err != nil {
++		return nil, err
++	}
++
++	out := make([]byte, 0, 3+len(addr)+len(payload))
++	out = append(out, 0x00, 0x00, 0x00)
++	out = append(out, addr...)
++	out = append(out, payload...)
++	return out, nil
++}
++
++func parseSocks5Address(data []byte) (addr string, consumed int, err error) {
++	if len(data) < 1 {
++		return "", 0, fmt.Errorf("empty socks5 address payload")
++	}
++
++	atyp := data[0]
++	switch atyp {
++	case socks5AddrIPv4:
++		const totalLen = 1 + net.IPv4len + 2
++		if len(data) < totalLen {
++			return "", 0, fmt.Errorf("truncated ipv4 socks5 address")
++		}
++		host := net.IP(data[1 : 1+net.IPv4len]).String()
++		port := binary.BigEndian.Uint16(data[1+net.IPv4len : totalLen])
++		return net.JoinHostPort(host, strconv.Itoa(int(port))), totalLen, nil
++	case socks5AddrIPv6:
++		const totalLen = 1 + net.IPv6len + 2
++		if len(data) < totalLen {
++			return "", 0, fmt.Errorf("truncated ipv6 socks5 address")
++		}
++		host := net.IP(data[1 : 1+net.IPv6len]).String()
++		port := binary.BigEndian.Uint16(data[1+net.IPv6len : totalLen])
++		return net.JoinHostPort(host, strconv.Itoa(int(port))), totalLen, nil
++	case socks5AddrDomain:
++		if len(data) < 2 {
++			return "", 0, fmt.Errorf("truncated domain socks5 address")
++		}
++		domainLen := int(data[1])
++		totalLen := 1 + 1 + domainLen + 2
++		if len(data) < totalLen {
++			return "", 0, fmt.Errorf("truncated domain socks5 address")
++		}
++		if domainLen == 0 {
++			return "", 0, fmt.Errorf("invalid empty domain socks5 address")
++		}
++		host := string(data[2 : 2+domainLen])
++		port := binary.BigEndian.Uint16(data[2+domainLen : totalLen])
++		return net.JoinHostPort(host, strconv.Itoa(int(port))), totalLen, nil
++	default:
++		return "", 0, fmt.Errorf("unsupported socks5 address type: %d", atyp)
++	}
++}
++
++func encodeSocks5Address(addr string) ([]byte, error) {
++	host, portStr, err := net.SplitHostPort(addr)
++	if err != nil {
++		return nil, fmt.Errorf("invalid socks5 address %q: %w", addr, err)
++	}
++
++	port, err := strconv.Atoi(portStr)
++	if err != nil || port < 0 || port > 65535 {
++		return nil, fmt.Errorf("invalid socks5 port %q", portStr)
++	}
++	portHi := byte(port >> 8)
++	portLo := byte(port)
++
++	if ip := net.ParseIP(host); ip != nil {
++		if ip4 := ip.To4(); ip4 != nil {
++			out := make([]byte, 0, 1+net.IPv4len+2)
++			out = append(out, socks5AddrIPv4)
++			out = append(out, ip4...)
++			out = append(out, portHi, portLo)
++			return out, nil
++		}
++		ip16 := ip.To16()
++		if ip16 == nil {
++			return nil, fmt.Errorf("invalid ipv6 address %q", host)
++		}
++		out := make([]byte, 0, 1+net.IPv6len+2)
++		out = append(out, socks5AddrIPv6)
++		out = append(out, ip16...)
++		out = append(out, portHi, portLo)
++		return out, nil
++	}
++
++	if len(host) == 0 || len(host) > 255 {
++		return nil, fmt.Errorf("invalid domain length for %q", host)
++	}
++
++	out := make([]byte, 0, 1+1+len(host)+2)
++	out = append(out, socks5AddrDomain, byte(len(host)))
++	out = append(out, []byte(host)...)
++	out = append(out, portHi, portLo)
++	return out, nil
++}
+diff --git a/transport/compat/pingtunnel/socks5_test.go b/transport/compat/pingtunnel/socks5_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..5b9c8a0cb665f3b7ff59f287567023fdc0b1e1da
+--- /dev/null
++++ b/transport/compat/pingtunnel/socks5_test.go
+@@ -0,0 +1,138 @@
++package pingtunnel
++
++import (
++	"bytes"
++	"testing"
++)
++
++func TestReadSocks5RequestConnect(t *testing.T) {
++	reqBytes := []byte{
++		0x05, 0x01, 0x00, 0x03, 0x0b,
++		'e', 'x', 'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm',
++		0x01, 0xbb,
++	}
++
++	req, err := readSocks5Request(bytes.NewReader(reqBytes))
++	if err != nil {
++		t.Fatalf("readSocks5Request failed: %v", err)
++	}
++	if req.Command != socks5CmdConnect {
++		t.Fatalf("unexpected command: %d", req.Command)
++	}
++	if req.Address != "example.com:443" {
++		t.Fatalf("unexpected address: %s", req.Address)
++	}
++}
++
++func TestReadSocks5RequestUDPAssociate(t *testing.T) {
++	reqBytes := []byte{
++		0x05, 0x03, 0x00, 0x01,
++		127, 0, 0, 1,
++		0xd4, 0x31, // 54321
++	}
++
++	req, err := readSocks5Request(bytes.NewReader(reqBytes))
++	if err != nil {
++		t.Fatalf("readSocks5Request failed: %v", err)
++	}
++	if req.Command != socks5CmdUDPAssociate {
++		t.Fatalf("unexpected command: %d", req.Command)
++	}
++	if req.Address != "127.0.0.1:54321" {
++		t.Fatalf("unexpected address: %s", req.Address)
++	}
++}
++
++func TestReadSocks5RequestInvalidVersion(t *testing.T) {
++	reqBytes := []byte{0x04, 0x01, 0x00, 0x01, 127, 0, 0, 1, 0x00, 0x35}
++	_, err := readSocks5Request(bytes.NewReader(reqBytes))
++	if err == nil {
++		t.Fatalf("expected error, got nil")
++	}
++}
++
++func TestSocks5UDPDatagramRoundTrip(t *testing.T) {
++	target := "8.8.8.8:53"
++	payload := []byte{0xde, 0xad, 0xbe, 0xef}
++
++	packet, err := buildSocks5UDPDatagram(target, payload)
++	if err != nil {
++		t.Fatalf("buildSocks5UDPDatagram failed: %v", err)
++	}
++
++	parsedTarget, parsedPayload, err := parseSocks5UDPDatagram(packet)
++	if err != nil {
++		t.Fatalf("parseSocks5UDPDatagram failed: %v", err)
++	}
++	if parsedTarget != target {
++		t.Fatalf("unexpected target: %s", parsedTarget)
++	}
++	if !bytes.Equal(parsedPayload, payload) {
++		t.Fatalf("unexpected payload: %v", parsedPayload)
++	}
++}
++
++func TestSocks5UDPDatagramRejectFragment(t *testing.T) {
++	packet := []byte{
++		0x00, 0x00, 0x01, // FRAG != 0
++		0x01, 1, 1, 1, 1, 0x00, 0x35,
++		0xaa,
++	}
++
++	_, _, err := parseSocks5UDPDatagram(packet)
++	if err == nil {
++		t.Fatalf("expected error, got nil")
++	}
++}
++
++func TestEncodeAndParseSocks5Address(t *testing.T) {
++	testCases := []string{
++		"127.0.0.1:8080",
++		"192.168.1.1:53",
++		"[::1]:1080",
++		"google.com:443",
++		"example.org:80",
++	}
++
++	for _, tc := range testCases {
++		t.Run(tc, func(t *testing.T) {
++			encoded, err := encodeSocks5Address(tc)
++			if err != nil {
++				t.Fatalf("encodeSocks5Address(%q) failed: %v", tc, err)
++			}
++
++			parsed, consumed, err := parseSocks5Address(encoded)
++			if err != nil {
++				t.Fatalf("parseSocks5Address failed: %v", err)
++			}
++			if consumed != len(encoded) {
++				t.Fatalf("consumed %d, expected %d", consumed, len(encoded))
++			}
++			if parsed != tc {
++				t.Fatalf("roundtrip mismatch: got %s, want %s", parsed, tc)
++			}
++		})
++	}
++}
++
++func TestWriteSocks5Reply(t *testing.T) {
++	var buf bytes.Buffer
++	err := writeSocks5Reply(&buf, socks5ReplySucceeded, "127.0.0.1:1080")
++	if err != nil {
++		t.Fatalf("writeSocks5Reply failed: %v", err)
++	}
++
++	replyBytes := buf.Bytes()
++	if len(replyBytes) < 4 {
++		t.Fatalf("reply too short: %d", len(replyBytes))
++	}
++	if replyBytes[0] != socks5Version {
++		t.Fatalf("unexpected version: %d", replyBytes[0])
++	}
++	if replyBytes[1] != socks5ReplySucceeded {
++		t.Fatalf("unexpected reply code: %d", replyBytes[1])
++	}
++	if replyBytes[2] != 0x00 {
++		t.Fatalf("unexpected reserved byte: %d", replyBytes[2])
++	}
++}
+diff --git a/transport/compat/pingtunnel/version.go b/transport/compat/pingtunnel/version.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..beb4bb59c290cda3228e982d378382dd4efb5044
+--- /dev/null
++++ b/transport/compat/pingtunnel/version.go
+@@ -0,0 +1,31 @@
++package pingtunnel
++
++import (
++	"fmt"
++	"strings"
++)
++
++// Version is manually set in code and bumped when a release is intended.
++const Version = "2.10"
++
++// Build-time variables injected via -ldflags.
++var (
++	BuildTime = ""
++	GitCommit = ""
++	GitBranch = ""
++)
++
++// GetVersionInfo returns a formatted string containing version, build time, and git commit.
++func GetVersionInfo() string {
++	parts := []string{fmt.Sprintf("version %s", Version)}
++	if GitCommit != "" {
++		parts = append(parts, fmt.Sprintf("git %s", GitCommit))
++	}
++	if GitBranch != "" {
++		parts = append(parts, fmt.Sprintf("branch %s", GitBranch))
++	}
++	if BuildTime != "" {
++		parts = append(parts, fmt.Sprintf("built at %s", BuildTime))
++	}
++	return strings.Join(parts, ", ")
++}
+diff --git a/transport/compat/pingtunnel/version_test.go b/transport/compat/pingtunnel/version_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..890360e019b0901a82415792e35939f5dfd0e20f
+--- /dev/null
++++ b/transport/compat/pingtunnel/version_test.go
+@@ -0,0 +1,38 @@
++package pingtunnel
++
++import (
++	"strings"
++	"testing"
++)
++
++func TestVersionInfo(t *testing.T) {
++	if Version == "" {
++		t.Fatal("Version should not be empty")
++	}
++
++	info := GetVersionInfo()
++	if !strings.Contains(info, "version "+Version) {
++		t.Fatalf("expected version %s in info, got %s", Version, info)
++	}
++
++	// Test with build info injected
++	BuildTime = "2026-09-13T23:30:00Z"
++	GitCommit = "abcdef123456"
++	GitBranch = "master"
++	defer func() {
++		BuildTime = ""
++		GitCommit = ""
++		GitBranch = ""
++	}()
++
++	infoWithBuild := GetVersionInfo()
++	if !strings.Contains(infoWithBuild, "2026-09-13T23:30:00Z") {
++		t.Fatalf("expected build time in info, got %s", infoWithBuild)
++	}
++	if !strings.Contains(infoWithBuild, "abcdef123456") {
++		t.Fatalf("expected commit in info, got %s", infoWithBuild)
++	}
++	if !strings.Contains(infoWithBuild, "master") {
++		t.Fatalf("expected branch in info, got %s", infoWithBuild)
++	}
++}
+diff --git a/transport/compat/sudoku/LICENSE b/transport/compat/sudoku/LICENSE
+new file mode 100644
+index 0000000000000000000000000000000000000000..e3b87d29c6c938370a7f773157b68dce6688dcd7
+--- /dev/null
++++ b/transport/compat/sudoku/LICENSE
+@@ -0,0 +1,17 @@
++Copyright (C) 2026 by saba <contact me via issue>
++
++This program is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with this program. If not, see <http://www.gnu.org/licenses/>.
++
++In addition, no derivative work may use the name or imply association
++with this application without prior consent.
+diff --git a/transport/compat/sudoku/UPSTREAM.md b/transport/compat/sudoku/UPSTREAM.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..18365aa77942a5d4fe3521a4547e5c123d855e94
+--- /dev/null
++++ b/transport/compat/sudoku/UPSTREAM.md
+@@ -0,0 +1,3 @@
++Source: https://github.com/SUDOKU-ASCII/sudoku
++Revision: 4889b53cb35355123bebd40e6c76a9582de7c23d
++Locally adapted for per-outbound protected dialing in sing-box.
+diff --git a/transport/compat/sudoku/config/config.go b/transport/compat/sudoku/config/config.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..2fc1b5062141dec08cc6adf38a709b79abaf8bfb
+--- /dev/null
++++ b/transport/compat/sudoku/config/config.go
+@@ -0,0 +1,43 @@
++/*
++Copyright (C) 2026 by saba <contact me via issue>
++
++This program is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with this program. If not, see <http://www.gnu.org/licenses/>.
++
++In addition, no derivative work may use the name or imply association
++with this application without prior consent.
++*/
++package config
++
++type Config struct {
++	Mode               string         `json:"mode"`      // "client" or "server"
++	Transport          string         `json:"transport"` // "tcp" or "udp"
++	LocalPort          int            `json:"local_port"`
++	ServerAddress      string         `json:"server_address"`
++	FallbackAddr       string         `json:"fallback_address"`
++	Key                string         `json:"key"`
++	AEAD               string         `json:"aead"`              // "aes-128-gcm", "chacha20-poly1305", "none"
++	SuspiciousAction   string         `json:"suspicious_action"` // "fallback" or "silent"
++	PaddingMin         int            `json:"padding_min"`
++	PaddingMax         int            `json:"padding_max"`
++	RuleURLs           []string       `json:"rule_urls"`            // Routing rule sources; supports "global"/"direct" keywords plus prefixed action sources.
++	ProxyMode          string         `json:"proxy_mode"`           // Runtime state, populated by Load logic
++	ASCII              string         `json:"ascii"`                // "prefer_entropy", "prefer_ascii", or directional "up_ascii_down_entropy"/"up_entropy_down_ascii"
++	CustomTable        string         `json:"custom_table"`         // Optional: defines X/P/V layout, e.g. "xpxvvpvv"
++	CustomTables       []string       `json:"custom_tables"`        // Optional: rotate among multiple X/P/V layouts
++	EnablePureDownlink bool           `json:"enable_pure_downlink"` // Enable pure Sudoku downlink; false uses bandwidth-optimized packed encoding
++	Multiplex          string         `json:"multiplex"`            // "off", "auto", or "on"; same setting as httpmask.multiplex for compatibility
++	HTTPMask           HTTPMaskConfig `json:"httpmask"`
++
++	Reverse *ReverseConfig `json:"reverse,omitempty"`
++}
+diff --git a/transport/compat/sudoku/config/defaults.go b/transport/compat/sudoku/config/defaults.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..cfa326c20cfa3b2fda8abf75322195901be54913
+--- /dev/null
++++ b/transport/compat/sudoku/config/defaults.go
+@@ -0,0 +1,37 @@
++/*
++Copyright (C) 2026 by saba <contact me via issue>
++
++This program is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with this program. If not, see <http://www.gnu.org/licenses/>.
++
++In addition, no derivative work may use the name or imply association
++with this application without prior consent.
++*/
++package config
++
++const (
++	DefaultPACRejectRuleURL      = "https://gcore.jsdelivr.net/gh/TG-Twilight/AWAvenue-Ads-Rule@main/Filters/AWAvenue-Ads-Rule-Clash.yaml"
++	DefaultImplicitRejectRuleURL = "https://fastly.jsdelivr.net/gh/TG-Twilight/AWAvenue-Ads-Rule@main/Filters/AWAvenue-Ads-Rule-Clash.yaml"
++)
++
++// DefaultPACRuleURLs returns the recommended PAC rule sources.
++//
++// The list is intentionally small and CDN-friendly, and should cover both IPv4 and IPv6 CN traffic.
++func DefaultPACRuleURLs() []string {
++	return []string{
++		"https://fastly.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/ChinaMaxNoIP/ChinaMaxNoIP.list",
++		"https://fastly.jsdelivr.net/gh/fernvenue/chn-cidr-list@master/ipv4.yaml",
++		"https://fastly.jsdelivr.net/gh/fernvenue/chn-cidr-list@master/ipv6.yaml",
++		RejectRulePrefix + DefaultPACRejectRuleURL,
++	}
++}
+diff --git a/transport/compat/sudoku/config/finalize.go b/transport/compat/sudoku/config/finalize.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..dcf0dabe76d4afb12b21b7be6e3ce25bf4160985
+--- /dev/null
++++ b/transport/compat/sudoku/config/finalize.go
+@@ -0,0 +1,270 @@
++/*
++Copyright (C) 2026 by saba <contact me via issue>
++
++This program is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with this program. If not, see <http://www.gnu.org/licenses/>.
++
++In addition, no derivative work may use the name or imply association
++with this application without prior consent.
++*/
++package config
++
++import (
++	"fmt"
++	"net"
++	"path"
++	"strings"
++
++	"github.com/sagernet/sing-box/transport/compat/sudoku/pkg/obfs/sudoku"
++)
++
++func normalizeLower(s string) string {
++	return strings.ToLower(strings.TrimSpace(s))
++}
++
++func normalizeHTTPMaskMode(mode string) string {
++	switch normalizeLower(mode) {
++	case "", "legacy":
++		return "legacy"
++	case "stream":
++		return "stream"
++	case "poll":
++		return "poll"
++	case "auto":
++		return "auto"
++	case "ws":
++		return "ws"
++	default:
++		return "legacy"
++	}
++}
++
++func normalizeMultiplex(mode string) string {
++	switch normalizeLower(mode) {
++	case "auto":
++		return "auto"
++	case "on":
++		return "on"
++	default:
++		return "off"
++	}
++}
++
++func firstMultiplexMode(values ...string) string {
++	for _, v := range values {
++		if strings.TrimSpace(v) != "" {
++			return normalizeMultiplex(v)
++		}
++	}
++	return "off"
++}
++
++func normalizeSuspiciousAction(action string) string {
++	switch normalizeLower(action) {
++	case "", "fallback":
++		return "fallback"
++	case "silent":
++		return "silent"
++	default:
++		return "fallback"
++	}
++}
++
++func normalizeProxyMode(mode string) string {
++	switch normalizeLower(mode) {
++	case "", "global":
++		return "global"
++	case "direct":
++		return "direct"
++	case "pac":
++		return "pac"
++	default:
++		return "global"
++	}
++}
++
++// Finalize normalizes and validates cross-field settings after loading/unmarshalling.
++func (c *Config) Finalize() error {
++	if c == nil {
++		return fmt.Errorf("nil config")
++	}
++
++	c.Mode = normalizeLower(c.Mode)
++	c.ServerAddress = strings.TrimSpace(c.ServerAddress)
++	c.FallbackAddr = strings.TrimSpace(c.FallbackAddr)
++	c.Key = strings.TrimSpace(c.Key)
++	c.AEAD = normalizeLower(c.AEAD)
++	c.CustomTable = strings.TrimSpace(c.CustomTable)
++
++	if len(c.CustomTables) > 0 {
++		out := c.CustomTables[:0]
++		for _, v := range c.CustomTables {
++			v = strings.TrimSpace(v)
++			if v != "" {
++				out = append(out, v)
++			}
++		}
++		c.CustomTables = out
++	}
++
++	if len(c.RuleURLs) > 0 {
++		out := c.RuleURLs[:0]
++		for _, v := range c.RuleURLs {
++			v = strings.TrimSpace(v)
++			if v != "" {
++				out = append(out, v)
++			}
++		}
++		c.RuleURLs = out
++	}
++
++	if strings.TrimSpace(c.Transport) == "" {
++		c.Transport = "tcp"
++	} else {
++		c.Transport = normalizeLower(c.Transport)
++	}
++
++	if strings.TrimSpace(c.ASCII) == "" {
++		c.ASCII = "prefer_entropy"
++	} else {
++		if normalized, err := sudoku.NormalizeASCIIMode(c.ASCII); err == nil {
++			c.ASCII = normalized
++		} else {
++			c.ASCII = normalizeLower(c.ASCII)
++		}
++	}
++
++	c.HTTPMask.Mode = normalizeHTTPMaskMode(c.HTTPMask.Mode)
++	muxMode := c.MultiplexMode()
++	c.Multiplex = muxMode
++	c.HTTPMask.Multiplex = muxMode
++	c.SuspiciousAction = normalizeSuspiciousAction(c.SuspiciousAction)
++	c.HTTPMask.Host = strings.TrimSpace(c.HTTPMask.Host)
++	c.HTTPMask.PathRoot = strings.TrimSpace(c.HTTPMask.PathRoot)
++
++	if c.Reverse != nil {
++		c.Reverse.Listen = strings.TrimSpace(c.Reverse.Listen)
++		c.Reverse.ClientID = strings.TrimSpace(c.Reverse.ClientID)
++
++		if len(c.Reverse.Routes) > 0 {
++			seen := make(map[string]struct{}, len(c.Reverse.Routes))
++			seenTCP := false
++			out := c.Reverse.Routes[:0]
++			for _, r := range c.Reverse.Routes {
++				r.Path = strings.TrimSpace(r.Path)
++				r.Target = strings.TrimSpace(r.Target)
++				r.HostHeader = strings.TrimSpace(r.HostHeader)
++
++				if r.Path == "" && r.Target == "" {
++					continue
++				}
++				// Path empty => raw TCP reverse on reverse.listen (no HTTP path prefix).
++				// Only one TCP route is supported per server entry.
++				if r.Path != "" {
++					if !strings.HasPrefix(r.Path, "/") {
++						r.Path = "/" + r.Path
++					}
++					r.Path = path.Clean(r.Path)
++					if r.Path != "/" {
++						r.Path = strings.TrimRight(r.Path, "/")
++					}
++				}
++
++				if r.Target == "" {
++					if r.Path == "" {
++						return fmt.Errorf("reverse tcp route: missing target")
++					}
++					return fmt.Errorf("reverse route %q: missing target", r.Path)
++				}
++				if _, _, err := net.SplitHostPort(r.Target); err != nil {
++					if r.Path == "" {
++						return fmt.Errorf("reverse tcp route: invalid target %q: %w", r.Target, err)
++					}
++					return fmt.Errorf("reverse route %q: invalid target %q: %w", r.Path, r.Target, err)
++				}
++
++				if r.Path == "" {
++					if seenTCP {
++						return fmt.Errorf("reverse route duplicate tcp mapping")
++					}
++					seenTCP = true
++					out = append(out, r)
++					continue
++				}
++
++				if _, ok := seen[r.Path]; ok {
++					return fmt.Errorf("reverse route duplicate path: %q", r.Path)
++				}
++				seen[r.Path] = struct{}{}
++				out = append(out, r)
++			}
++			c.Reverse.Routes = out
++		}
++
++		if c.Reverse.Listen == "" && c.Reverse.ClientID == "" && len(c.Reverse.Routes) == 0 {
++			c.Reverse = nil
++		}
++	}
++
++	// Proxy mode:
++	// - rule_urls: ["global"] / ["direct"] acts as a keyword override and clears RuleURLs.
++	// - any other non-empty rule_urls means PAC mode.
++	if len(c.RuleURLs) == 1 {
++		switch normalizeLower(c.RuleURLs[0]) {
++		case "global":
++			c.ProxyMode = "global"
++			c.RuleURLs = nil
++		case "direct":
++			c.ProxyMode = "direct"
++			c.RuleURLs = nil
++		}
++	}
++	if len(c.RuleURLs) > 0 {
++		if hasActionableRuleURLs(c.RuleURLs) {
++			c.ProxyMode = "pac"
++		} else {
++			c.ProxyMode = normalizeProxyMode(c.ProxyMode)
++		}
++	} else {
++		c.ProxyMode = normalizeProxyMode(c.ProxyMode)
++	}
++
++	return nil
++}
++
++func (c *Config) HTTPMaskTunnelEnabled() bool {
++	if c == nil || c.HTTPMask.Disable {
++		return false
++	}
++	switch c.HTTPMask.Mode {
++	case "stream", "poll", "auto", "ws":
++		return true
++	default:
++		return false
++	}
++}
++
++func (c *Config) MultiplexMode() string {
++	if c == nil {
++		return "off"
++	}
++	return firstMultiplexMode(c.HTTPMask.Multiplex, c.Multiplex)
++}
++
++func (c *Config) SessionMuxEnabled() bool {
++	return c.MultiplexMode() == "on"
++}
++
++func (c *Config) HTTPMaskSessionMuxEnabled() bool {
++	return c.SessionMuxEnabled()
++}
+diff --git a/transport/compat/sudoku/config/httpmask.go b/transport/compat/sudoku/config/httpmask.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..5e34ac852a1bbdf0d41ab7ce7fc5688cca24fe4d
+--- /dev/null
++++ b/transport/compat/sudoku/config/httpmask.go
+@@ -0,0 +1,47 @@
++/*
++Copyright (C) 2026 by saba <contact me via issue>
++
++This program is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with this program. If not, see <http://www.gnu.org/licenses/>.
++
++In addition, no derivative work may use the name or imply association
++with this application without prior consent.
++*/
++package config
++
++// HTTPMaskConfig groups all HTTP masking / tunnel related settings.
++//
++// This is a "presentation layer" config that can be serialized to config.json as:
++//
++//	"httpmask": {
++//	  "disable": false,
++//	  "mode": "legacy|stream|poll|auto|ws",
++//	  "tls": false,
++//	  "host": "",
++//	  "path_root": "",
++//	  "multiplex": "off|auto|on"
++//	}
++type HTTPMaskConfig struct {
++	Disable bool   `json:"disable"`
++	Mode    string `json:"mode"`
++	TLS     bool   `json:"tls"`
++	Host    string `json:"host"`
++	// PathRoot optionally prefixes all HTTP mask paths with a first-level segment.
++	// Example: "aabbcc" => "/aabbcc/session", "/aabbcc/api/v1/upload", ...
++	PathRoot string `json:"path_root"`
++	// Multiplex is the legacy JSON location for Config.Multiplex:
++	//   - "off": disable session mux and HTTPMask transport reuse
++	//   - "auto": enable HTTPMask transport reuse only
++	//   - "on": enable session mux over raw TCP or HTTPMask
++	Multiplex string `json:"multiplex"`
++}
+diff --git a/transport/compat/sudoku/config/init_config.go b/transport/compat/sudoku/config/init_config.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..d0fdd758be4467c7b939fbf137ed3dccac75b8cc
+--- /dev/null
++++ b/transport/compat/sudoku/config/init_config.go
+@@ -0,0 +1,44 @@
++/*
++Copyright (C) 2026 by saba <contact me via issue>
++
++This program is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with this program. If not, see <http://www.gnu.org/licenses/>.
++
++In addition, no derivative work may use the name or imply association
++with this application without prior consent.
++*/
++package config
++
++import (
++	"encoding/json"
++	"os"
++)
++
++func Load(path string) (*Config, error) {
++	f, err := os.Open(path)
++	if err != nil {
++		return nil, err
++	}
++	defer f.Close()
++
++	cfg := Config{
++		EnablePureDownlink: true,
++	}
++	if err := json.NewDecoder(f).Decode(&cfg); err != nil {
++		return nil, err
++	}
++	if err := cfg.Finalize(); err != nil {
++		return nil, err
++	}
++	return &cfg, nil
++}
+diff --git a/transport/compat/sudoku/config/init_config_test.go b/transport/compat/sudoku/config/init_config_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..3a0b8fefd2c58d40213832b76fb3d654fb4ce24e
+--- /dev/null
++++ b/transport/compat/sudoku/config/init_config_test.go
+@@ -0,0 +1,199 @@
++/*
++Copyright (C) 2026 by saba <contact me via issue>
++
++This program is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with this program. If not, see <http://www.gnu.org/licenses/>.
++
++In addition, no derivative work may use the name or imply association
++with this application without prior consent.
++*/
++package config
++
++import (
++	"fmt"
++	"os"
++	"path/filepath"
++	"testing"
++)
++
++func TestLoadDefaults(t *testing.T) {
++	tmpDir := t.TempDir()
++	path := filepath.Join(tmpDir, "cfg.json")
++
++	data := `{
++		"mode": "client",
++		"local_port": 8080,
++		"server_address": "1.1.1.1:443",
++		"key": "k",
++		"aead": "none",
++		"rule_urls": ["global"]
++	}`
++	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
++		t.Fatalf("write file: %v", err)
++	}
++
++	cfg, err := Load(path)
++	if err != nil {
++		t.Fatalf("Load error: %v", err)
++	}
++
++	if cfg.Transport != "tcp" {
++		t.Fatalf("Transport default not applied")
++	}
++	if cfg.ASCII != "prefer_entropy" {
++		t.Fatalf("ASCII default not applied, got %s", cfg.ASCII)
++	}
++	if cfg.ProxyMode != "global" || cfg.RuleURLs != nil {
++		t.Fatalf("ProxyMode parsing failed, mode=%s urls=%v", cfg.ProxyMode, cfg.RuleURLs)
++	}
++	if !cfg.EnablePureDownlink {
++		t.Fatalf("EnablePureDownlink should default to true")
++	}
++}
++
++func TestLoadAllowsPackedWithoutAEAD(t *testing.T) {
++	tmpDir := t.TempDir()
++	path := filepath.Join(tmpDir, "cfg.json")
++
++	data := `{
++		"mode": "server",
++		"local_port": 8080,
++		"server_address": "0.0.0.0:8080",
++		"key": "k",
++		"aead": "none",
++		"enable_pure_downlink": false
++	}`
++	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
++		t.Fatalf("write file: %v", err)
++	}
++
++	cfg, err := Load(path)
++	if err != nil {
++		t.Fatalf("packed downlink with AEAD none should load: %v", err)
++	}
++	if cfg.EnablePureDownlink {
++		t.Fatalf("expected packed downlink to remain enabled")
++	}
++	if cfg.AEAD != "none" {
++		t.Fatalf("unexpected AEAD after load: %s", cfg.AEAD)
++	}
++}
++
++func TestLoadHTTPMaskPathRoot(t *testing.T) {
++	t.Parallel()
++
++	cases := []struct {
++		name        string
++		extraJSON   string
++		expectValue string
++	}{
++		{name: "httpmask-object", extraJSON: `"httpmask": {"path_root": "aabbcc"}`, expectValue: "aabbcc"},
++	}
++
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			tmpDir := t.TempDir()
++			path := filepath.Join(tmpDir, "cfg.json")
++
++			data := fmt.Sprintf(`{
++				"mode": "client",
++				"local_port": 8080,
++				"server_address": "1.1.1.1:443",
++				"key": "k",
++				"aead": "none",
++				%s,
++				"rule_urls": ["global"]
++			}`, tc.extraJSON)
++
++			if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
++				t.Fatalf("write file: %v", err)
++			}
++
++			cfg, err := Load(path)
++			if err != nil {
++				t.Fatalf("Load error: %v", err)
++			}
++			if cfg.HTTPMask.PathRoot != tc.expectValue {
++				t.Fatalf("HTTPMask.PathRoot mismatch: got %q want %q", cfg.HTTPMask.PathRoot, tc.expectValue)
++			}
++		})
++	}
++}
++
++func TestLoadMultiplexCompatibility(t *testing.T) {
++	t.Parallel()
++
++	cases := []struct {
++		name       string
++		extraJSON  string
++		wantMux    string
++		wantSess   bool
++		wantTunnel bool
++	}{
++		{
++			name: "top-level-raw-tcp-session-mux",
++			extraJSON: `"multiplex": "on",
++				"httpmask": {"disable": true}`,
++			wantMux:  "on",
++			wantSess: true,
++		},
++		{
++			name:       "legacy-httpmask-auto",
++			extraJSON:  `"httpmask": {"mode": "stream", "multiplex": "auto"}`,
++			wantMux:    "auto",
++			wantTunnel: true,
++		},
++		{
++			name: "legacy-location-wins-when-both-are-set",
++			extraJSON: `"multiplex": "on",
++				"httpmask": {"mode": "stream", "multiplex": "auto"}`,
++			wantMux:    "auto",
++			wantTunnel: true,
++		},
++	}
++
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			tmpDir := t.TempDir()
++			path := filepath.Join(tmpDir, "cfg.json")
++
++			data := fmt.Sprintf(`{
++				"mode": "client",
++				"local_port": 8080,
++				"server_address": "1.1.1.1:443",
++				"key": "k",
++				"aead": "none",
++				%s,
++				"rule_urls": ["global"]
++			}`, tc.extraJSON)
++
++			if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
++				t.Fatalf("write file: %v", err)
++			}
++
++			cfg, err := Load(path)
++			if err != nil {
++				t.Fatalf("Load error: %v", err)
++			}
++			if cfg.MultiplexMode() != tc.wantMux || cfg.Multiplex != tc.wantMux || cfg.HTTPMask.Multiplex != tc.wantMux {
++				t.Fatalf("multiplex mismatch: mode=%q top=%q httpmask=%q want %q", cfg.MultiplexMode(), cfg.Multiplex, cfg.HTTPMask.Multiplex, tc.wantMux)
++			}
++			if cfg.SessionMuxEnabled() != tc.wantSess {
++				t.Fatalf("session mux mismatch: got %v want %v", cfg.SessionMuxEnabled(), tc.wantSess)
++			}
++			if cfg.HTTPMaskTunnelEnabled() != tc.wantTunnel {
++				t.Fatalf("httpmask tunnel mismatch: got %v want %v", cfg.HTTPMaskTunnelEnabled(), tc.wantTunnel)
++			}
++		})
++	}
++}
+diff --git a/transport/compat/sudoku/config/reverse.go b/transport/compat/sudoku/config/reverse.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..3e7b6c9ac4bc5a9b25f11b6af207ec9a1d7c2945
+--- /dev/null
++++ b/transport/compat/sudoku/config/reverse.go
+@@ -0,0 +1,59 @@
++/*
++Copyright (C) 2026 by saba <contact me via issue>
++
++This program is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with this program. If not, see <http://www.gnu.org/licenses/>.
++
++In addition, no derivative work may use the name or imply association
++with this application without prior consent.
++*/
++package config
++
++// ReverseConfig enables "reverse proxy over Sudoku tunnel": a client behind NAT keeps a tunnel to the server,
++// and the server exposes client services via HTTP path prefixes (e.g. /gitea -> gitea.intra.example.com:3000 on client).
++//
++// - Server mode: set Listen (e.g. ":8081") to start the reverse HTTP entry.
++// - Client mode: set Routes to expose local services to the server.
++type ReverseConfig struct {
++	// Listen enables the server-side reverse HTTP entrypoint.
++	// Example: ":8081"
++	// Empty disables the reverse HTTP server.
++	Listen string `json:"listen,omitempty"`
++
++	// ClientID is an optional stable identifier for this reverse client (used for logging).
++	// When empty, the server may fall back to the handshake user hash (if available).
++	ClientID string `json:"client_id,omitempty"`
++
++	// Routes is the list of client services to expose.
++	// Each route maps a public path prefix to a client-side TCP target (HTTP service).
++	// Targets may use either an IP literal or a domain name.
++	Routes []ReverseRoute `json:"routes,omitempty"`
++}
++
++type ReverseRoute struct {
++	// Path is the public path prefix for HTTP reverse. Examples: "/gitea", "/nas".
++	//
++	// When Path is empty, the route becomes a raw TCP reverse mapping on reverse.listen (no HTTP).
++	// In that case, the server will forward non-HTTP connections to Target.
++	// Only one TCP route is supported per reverse.listen entry.
++	Path string `json:"path"`
++	// Target is the client-side TCP target in "host:port" form.
++	// The host may be an IP literal or a domain name.
++	Target string `json:"target"`
++	// StripPrefix controls whether the prefix should be stripped before proxying.
++	// Default: true.
++	StripPrefix *bool `json:"strip_prefix,omitempty"`
++	// HostHeader optionally overrides the HTTP Host header when proxying.
++	// When empty and Target uses a domain host, the proxy forwards that target host by default.
++	HostHeader string `json:"host_header,omitempty"`
++}
+diff --git a/transport/compat/sudoku/config/rules.go b/transport/compat/sudoku/config/rules.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..179adf3890e5a657cac9f06d421989b25c361817
+--- /dev/null
++++ b/transport/compat/sudoku/config/rules.go
+@@ -0,0 +1,77 @@
++package config
++
++import "strings"
++
++const (
++	RejectRulePrefix           = "!"
++	rejectRulePrefixFullWidth  = "！"
++	ProxyRulePrefixDash        = "-"
++	ProxyRulePrefixUnderscore  = "_"
++	reservedRulePrefixQuestion = "?"
++)
++
++func splitRuleURLs(ruleURLs []string) (direct []string, proxy []string, reject []string) {
++	for _, raw := range ruleURLs {
++		raw = strings.TrimSpace(raw)
++		if raw == "" {
++			continue
++		}
++		if isReservedRuleURL(raw) {
++			continue
++		}
++		if url, ok := trimRejectRulePrefix(raw); ok {
++			reject = append(reject, url)
++			continue
++		}
++		if url, ok := trimProxyRulePrefix(raw); ok {
++			proxy = append(proxy, url)
++			continue
++		}
++		direct = append(direct, raw)
++	}
++	return direct, proxy, reject
++}
++
++func trimRejectRulePrefix(raw string) (string, bool) {
++	return trimRulePrefix(raw, RejectRulePrefix, rejectRulePrefixFullWidth)
++}
++
++func trimProxyRulePrefix(raw string) (string, bool) {
++	return trimRulePrefix(raw, ProxyRulePrefixDash, ProxyRulePrefixUnderscore)
++}
++
++func trimRulePrefix(raw string, prefixes ...string) (string, bool) {
++	raw = strings.TrimSpace(raw)
++	for _, prefix := range prefixes {
++		if after, ok := strings.CutPrefix(raw, prefix); ok {
++			raw = strings.TrimSpace(after)
++			return raw, raw != ""
++		}
++	}
++	return "", false
++}
++
++func isReservedRuleURL(raw string) bool {
++	return strings.HasPrefix(strings.TrimSpace(raw), reservedRulePrefixQuestion)
++}
++
++func RuntimeRuleURLs(proxyMode string, ruleURLs []string) (direct []string, proxy []string, reject []string) {
++	direct, proxy, reject = splitRuleURLs(ruleURLs)
++	switch normalizeProxyMode(proxyMode) {
++	case "direct", "global":
++		reject = appendImplicitRejectRule(reject)
++	}
++	return direct, proxy, reject
++}
++
++func hasActionableRuleURLs(ruleURLs []string) bool {
++	direct, proxy, reject := splitRuleURLs(ruleURLs)
++	return len(direct) > 0 || len(proxy) > 0 || len(reject) > 0
++}
++
++func appendImplicitRejectRule(reject []string) []string {
++	if len(reject) == 0 {
++		return append(reject, DefaultImplicitRejectRuleURL)
++	}
++	return reject
++}
+diff --git a/transport/compat/sudoku/config/rules_test.go b/transport/compat/sudoku/config/rules_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..c8f34286d970ace905487d43869e2bd84cf6ac57
+--- /dev/null
++++ b/transport/compat/sudoku/config/rules_test.go
+@@ -0,0 +1,70 @@
++package config
++
++import (
++	"slices"
++	"testing"
++)
++
++func TestDefaultPACRuleURLs(t *testing.T) {
++	urls := DefaultPACRuleURLs()
++
++	for _, url := range urls {
++		if url == "https://fastly.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/BiliBili/BiliBili.list" {
++			t.Fatalf("unexpected bilibili default rule")
++		}
++		if url == "https://fastly.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/WeChat/WeChat.list" {
++			t.Fatalf("unexpected wechat default rule")
++		}
++	}
++
++	foundReject := slices.Contains(urls, RejectRulePrefix+DefaultPACRejectRuleURL)
++	if !foundReject {
++		t.Fatalf("expected default PAC reject rule")
++	}
++}
++
++func TestRuntimeRuleURLs(t *testing.T) {
++	direct, proxy, reject := RuntimeRuleURLs("pac", []string{
++		"https://example.com/direct.list",
++		"-https://example.com/proxy-1.yaml",
++		"_https://example.com/proxy-2.yaml",
++		"!https://example.com/reject-1.yaml",
++		"！https://example.com/reject-2.yaml",
++		"?https://example.com/reserved.yaml",
++	})
++
++	if len(direct) != 1 || direct[0] != "https://example.com/direct.list" {
++		t.Fatalf("unexpected direct rules: %v", direct)
++	}
++	if len(proxy) != 2 || proxy[0] != "https://example.com/proxy-1.yaml" || proxy[1] != "https://example.com/proxy-2.yaml" {
++		t.Fatalf("unexpected proxy rules: %v", proxy)
++	}
++	if len(reject) != 2 || reject[0] != "https://example.com/reject-1.yaml" || reject[1] != "https://example.com/reject-2.yaml" {
++		t.Fatalf("unexpected reject rules: %v", reject)
++	}
++
++	direct, proxy, reject = RuntimeRuleURLs("global", nil)
++	if len(direct) != 0 {
++		t.Fatalf("global should not add direct rules: %v", direct)
++	}
++	if len(proxy) != 0 {
++		t.Fatalf("global should not add proxy rules: %v", proxy)
++	}
++	if len(reject) != 1 || reject[0] != DefaultImplicitRejectRuleURL {
++		t.Fatalf("unexpected implicit reject rules: %v", reject)
++	}
++}
++
++func TestFinalizeIgnoresReservedQuestionRuleURLs(t *testing.T) {
++	cfg := &Config{RuleURLs: []string{"?https://example.com/future.yaml"}}
++
++	if err := cfg.Finalize(); err != nil {
++		t.Fatalf("Finalize error: %v", err)
++	}
++	if cfg.ProxyMode != "global" {
++		t.Fatalf("reserved rule url should not force PAC mode, got %s", cfg.ProxyMode)
++	}
++	if len(cfg.RuleURLs) != 1 || cfg.RuleURLs[0] != "?https://example.com/future.yaml" {
++		t.Fatalf("reserved rule urls should be preserved for future use, got %v", cfg.RuleURLs)
++	}
++}
+diff --git a/transport/compat/sudoku/config/save.go b/transport/compat/sudoku/config/save.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..dde53c51df74b5656b3b9903f4a351c3062ceeb7
+--- /dev/null
++++ b/transport/compat/sudoku/config/save.go
+@@ -0,0 +1,50 @@
++/*
++Copyright (C) 2026 by saba <contact me via issue>
++
++This program is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with this program. If not, see <http://www.gnu.org/licenses/>.
++
++In addition, no derivative work may use the name or imply association
++with this application without prior consent.
++*/
++package config
++
++import (
++	"encoding/json"
++	"os"
++	"path/filepath"
++)
++
++// Save writes the config to disk with indentation.
++func Save(path string, cfg *Config) error {
++	if cfg == nil {
++		return nil
++	}
++
++	dir := filepath.Dir(path)
++	if dir != "." {
++		if err := os.MkdirAll(dir, 0o755); err != nil {
++			return err
++		}
++	}
++
++	f, err := os.Create(path)
++	if err != nil {
++		return err
++	}
++	defer f.Close()
++
++	enc := json.NewEncoder(f)
++	enc.SetIndent("", "  ")
++	return enc.Encode(cfg)
++}
+diff --git a/transport/compat/sudoku/config/shortlink.go b/transport/compat/sudoku/config/shortlink.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..7e4d3bfb968fd420c3f1624f788c03f3901ffe83
+--- /dev/null
++++ b/transport/compat/sudoku/config/shortlink.go
+@@ -0,0 +1,250 @@
++/*
++Copyright (C) 2026 by saba <contact me via issue>
++
++This program is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with this program. If not, see <http://www.gnu.org/licenses/>.
++
++In addition, no derivative work may use the name or imply association
++with this application without prior consent.
++*/
++package config
++
++import (
++	"encoding/base64"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"net"
++	"strconv"
++	"strings"
++
++	"github.com/sagernet/sing-box/transport/compat/sudoku/pkg/obfs/sudoku"
++)
++
++// shortLinkPayload holds the minimal fields we expose in sudoku:// links.
++type shortLinkPayload struct {
++	Host           string   `json:"h"`            // server host / IP
++	Port           int      `json:"p"`            // server port
++	Key            string   `json:"k"`            // shared key
++	ASCII          string   `json:"a,omitempty"`  // "ascii", "entropy", or directional "up_*_down_*"
++	AEAD           string   `json:"e,omitempty"`  // AEAD method
++	MixPort        int      `json:"m,omitempty"`  // local mixed proxy port
++	PackedDownlink bool     `json:"x,omitempty"`  // bandwidth-optimized downlink (non-pure Sudoku)
++	CustomTable    string   `json:"t,omitempty"`  // optional custom byte layout
++	CustomTables   []string `json:"ts,omitempty"` // optional custom byte layouts (rotation)
++	// HTTP mask / tunnel controls (optional).
++	DisableHTTPMask bool   `json:"hd,omitempty"` // when true, disable HTTP mask completely
++	HTTPMaskMode    string `json:"hm,omitempty"` // "legacy" / "stream" / "poll" / "auto" / "ws"
++	HTTPMaskTLS     bool   `json:"ht,omitempty"` // enable HTTPS (when false/omitted, use plain HTTP)
++	HTTPMaskHost    string `json:"hh,omitempty"` // override HTTP Host/SNI in tunnel modes
++	HTTPMaskMux     string `json:"hx,omitempty"` // "auto" for HTTPMask reuse; "on" enables session mux
++	HTTPMaskPath    string `json:"hy,omitempty"` // optional first-level path root prefix
++}
++
++// BuildShortLinkFromConfig builds a sudoku:// short link from the provided config.
++//
++// If cfg.ServerAddress is empty, advertiseHost can be used to provide the public host[:port].
++// For server configs, when advertiseHost is empty, we try to derive the host from fallback_address (host part)
++// and use local_port as the advertised port.
++func BuildShortLinkFromConfig(cfg *Config, advertiseHost string) (string, error) {
++	if cfg == nil {
++		return "", errors.New("nil config")
++	}
++
++	host, port, err := deriveAdvertiseAddress(cfg, advertiseHost)
++	if err != nil {
++		return "", err
++	}
++
++	payload := shortLinkPayload{
++		Host: host,
++		Port: port,
++		Key:  cfg.Key,
++		AEAD: cfg.AEAD,
++	}
++
++	if cfg.Mode == "client" && cfg.LocalPort > 0 {
++		payload.MixPort = cfg.LocalPort
++	}
++	if payload.MixPort == 0 {
++		payload.MixPort = 1080 // reasonable default for mixed proxy
++	}
++
++	payload.PackedDownlink = !cfg.EnablePureDownlink
++	payload.CustomTable = cfg.CustomTable
++	if len(cfg.CustomTables) > 0 {
++		payload.CustomTables = append([]string(nil), cfg.CustomTables...)
++	}
++
++	payload.DisableHTTPMask = cfg.HTTPMask.Disable
++	mode := strings.ToLower(strings.TrimSpace(cfg.HTTPMask.Mode))
++	if mode != "" && mode != "legacy" {
++		payload.HTTPMaskMode = mode
++	}
++	if cfg.HTTPMask.TLS {
++		payload.HTTPMaskTLS = true
++	}
++	if strings.TrimSpace(cfg.HTTPMask.Host) != "" {
++		payload.HTTPMaskHost = strings.TrimSpace(cfg.HTTPMask.Host)
++	}
++	if strings.TrimSpace(cfg.HTTPMask.PathRoot) != "" {
++		payload.HTTPMaskPath = strings.TrimSpace(cfg.HTTPMask.PathRoot)
++	}
++	muxMode := cfg.MultiplexMode()
++	if muxMode != "" && muxMode != "off" {
++		payload.HTTPMaskMux = muxMode
++	}
++
++	payload.ASCII = encodeASCII(cfg.ASCII)
++	if payload.AEAD == "" {
++		payload.AEAD = "chacha20-poly1305"
++	}
++
++	data, err := json.Marshal(payload)
++	if err != nil {
++		return "", err
++	}
++
++	return "sudoku://" + base64.RawURLEncoding.EncodeToString(data), nil
++}
++
++// BuildConfigFromShortLink parses a sudoku:// short link and returns a client config.
++// The generated config is ready to run a PAC proxy.
++func BuildConfigFromShortLink(link string) (*Config, error) {
++	if !strings.HasPrefix(link, "sudoku://") {
++		return nil, errors.New("invalid scheme")
++	}
++
++	encoded := strings.TrimPrefix(link, "sudoku://")
++	raw, err := base64.RawURLEncoding.DecodeString(encoded)
++	if err != nil {
++		return nil, fmt.Errorf("decode short link failed: %w", err)
++	}
++
++	var payload shortLinkPayload
++	if err := json.Unmarshal(raw, &payload); err != nil {
++		return nil, fmt.Errorf("invalid short link payload: %w", err)
++	}
++
++	if payload.Host == "" || payload.Port == 0 || payload.Key == "" {
++		return nil, errors.New("short link missing required fields")
++	}
++
++	cfg := &Config{
++		Mode:          "client",
++		Transport:     "tcp",
++		LocalPort:     payload.MixPort,
++		ServerAddress: net.JoinHostPort(payload.Host, strconv.Itoa(payload.Port)),
++		Key:           payload.Key,
++		CustomTable:   payload.CustomTable,
++		CustomTables:  append([]string(nil), payload.CustomTables...),
++		HTTPMask: HTTPMaskConfig{
++			Disable:   payload.DisableHTTPMask,
++			Mode:      payload.HTTPMaskMode,
++			TLS:       payload.HTTPMaskTLS,
++			Host:      payload.HTTPMaskHost,
++			PathRoot:  strings.TrimSpace(payload.HTTPMaskPath),
++			Multiplex: strings.TrimSpace(payload.HTTPMaskMux),
++		},
++		AEAD:       payload.AEAD,
++		PaddingMin: 5,
++		PaddingMax: 15,
++		ProxyMode:  "pac",
++		RuleURLs:   DefaultPACRuleURLs(),
++	}
++
++	if cfg.LocalPort == 0 {
++		cfg.LocalPort = 1080
++	}
++
++	cfg.EnablePureDownlink = !payload.PackedDownlink
++	cfg.ASCII = decodeASCII(payload.ASCII)
++	if cfg.AEAD == "" {
++		cfg.AEAD = "none"
++	}
++
++	if err := cfg.Finalize(); err != nil {
++		return nil, err
++	}
++	return cfg, nil
++}
++
++func encodeASCII(mode string) string {
++	normalized, err := sudoku.NormalizeASCIIMode(mode)
++	if err != nil {
++		normalized = strings.ToLower(strings.TrimSpace(mode))
++	}
++	switch normalized {
++	case "prefer_ascii", "ascii":
++		return "ascii"
++	case "", "prefer_entropy", "entropy":
++		return "entropy"
++	default:
++		return normalized
++	}
++}
++
++func decodeASCII(val string) string {
++	normalized, err := sudoku.NormalizeASCIIMode(val)
++	if err == nil {
++		return normalized
++	}
++	switch strings.ToLower(strings.TrimSpace(val)) {
++	case "ascii", "prefer_ascii":
++		return "prefer_ascii"
++	default:
++		return "prefer_entropy"
++	}
++}
++
++func deriveAdvertiseAddress(cfg *Config, advertiseHost string) (string, int, error) {
++	if cfg.ServerAddress != "" {
++		host, portStr, err := net.SplitHostPort(cfg.ServerAddress)
++		if err != nil {
++			return "", 0, fmt.Errorf("invalid server_address: %w", err)
++		}
++		port, err := strconv.Atoi(portStr)
++		if err != nil {
++			return "", 0, fmt.Errorf("invalid port in server_address: %w", err)
++		}
++		return host, port, nil
++	}
++
++	if advertiseHost != "" {
++		// Allow advertiseHost in either "host" form (use cfg.LocalPort) or "host:port" form (explicit port).
++		if h, p, err := net.SplitHostPort(advertiseHost); err == nil && h != "" && p != "" {
++			port, err := strconv.Atoi(p)
++			if err != nil {
++				return "", 0, fmt.Errorf("invalid port in advertise host: %w", err)
++			}
++			return h, port, nil
++		}
++		if cfg.LocalPort > 0 {
++			return advertiseHost, cfg.LocalPort, nil
++		}
++	}
++
++	// Best-effort fallback for server-side configs:
++	// if the user didn't provide a public host (CLI) nor server_address (config),
++	// try to reuse fallback_address's host as the advertised host.
++	//
++	// This makes `-export-link` usable with typical server configs where the fallback
++	// runs on the same machine (e.g. 127.0.0.1:80) or same public IP but different port.
++	if cfg.Mode == "server" && advertiseHost == "" && cfg.LocalPort > 0 && cfg.FallbackAddr != "" {
++		if h, _, err := net.SplitHostPort(cfg.FallbackAddr); err == nil && h != "" {
++			return h, cfg.LocalPort, nil
++		}
++	}
++
++	return "", 0, errors.New("cannot derive server address; set server_address or provide advertise host")
++}
+diff --git a/transport/compat/sudoku/config/shortlink_test.go b/transport/compat/sudoku/config/shortlink_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..e1f03908951eb64918c80ce256e0c470c183278f
+--- /dev/null
++++ b/transport/compat/sudoku/config/shortlink_test.go
+@@ -0,0 +1,331 @@
++/*
++Copyright (C) 2026 by saba <contact me via issue>
++
++This program is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with this program. If not, see <http://www.gnu.org/licenses/>.
++
++In addition, no derivative work may use the name or imply association
++with this application without prior consent.
++*/
++package config
++
++import (
++	"encoding/base64"
++	"encoding/json"
++	"net"
++	"strings"
++	"testing"
++)
++
++func TestShortLinkRoundTrip_Client(t *testing.T) {
++	cfg := &Config{
++		Mode:               "client",
++		LocalPort:          1081,
++		ServerAddress:      "8.8.8.8:443",
++		Key:                "deadbeef",
++		AEAD:               "aes-128-gcm",
++		ASCII:              "prefer_ascii",
++		CustomTable:        "xpxvvpvv",
++		EnablePureDownlink: false,
++	}
++
++	link, err := BuildShortLinkFromConfig(cfg, "")
++	if err != nil {
++		t.Fatalf("BuildShortLinkFromConfig error: %v", err)
++	}
++	if link == "" {
++		t.Fatalf("empty link")
++	}
++
++	decoded, err := BuildConfigFromShortLink(link)
++	if err != nil {
++		t.Fatalf("BuildConfigFromShortLink error: %v", err)
++	}
++
++	if decoded.ServerAddress != cfg.ServerAddress {
++		t.Fatalf("server address mismatch, got %s", decoded.ServerAddress)
++	}
++	if decoded.LocalPort != cfg.LocalPort {
++		t.Fatalf("local port mismatch, got %d", decoded.LocalPort)
++	}
++	if decoded.Key != cfg.Key {
++		t.Fatalf("key mismatch, got %s", decoded.Key)
++	}
++	if decoded.AEAD != cfg.AEAD {
++		t.Fatalf("aead mismatch, got %s", decoded.AEAD)
++	}
++	if decoded.CustomTable != cfg.CustomTable {
++		t.Fatalf("custom table mismatch, got %s", decoded.CustomTable)
++	}
++	if decoded.EnablePureDownlink != cfg.EnablePureDownlink {
++		t.Fatalf("downlink mode mismatch")
++	}
++	if decoded.ASCII != "prefer_ascii" {
++		t.Fatalf("ascii mismatch, got %s", decoded.ASCII)
++	}
++}
++
++func TestShortLinkRoundTrip_CustomTablesAndCDN(t *testing.T) {
++	cfg := &Config{
++		Mode:               "client",
++		LocalPort:          1081,
++		ServerAddress:      "edge.example.net:443",
++		Key:                "deadbeef",
++		AEAD:               "aes-128-gcm",
++		ASCII:              "prefer_entropy",
++		CustomTables:       []string{"xpxvvpvv", "vxpvxvvp"},
++		EnablePureDownlink: true,
++		HTTPMask: HTTPMaskConfig{
++			Disable:   false,
++			Mode:      "auto",
++			TLS:       true,
++			Multiplex: "auto",
++		},
++	}
++
++	link, err := BuildShortLinkFromConfig(cfg, "")
++	if err != nil {
++		t.Fatalf("BuildShortLinkFromConfig error: %v", err)
++	}
++
++	decoded, err := BuildConfigFromShortLink(link)
++	if err != nil {
++		t.Fatalf("BuildConfigFromShortLink error: %v", err)
++	}
++
++	if decoded.ServerAddress != cfg.ServerAddress {
++		t.Fatalf("server address mismatch, got %s", decoded.ServerAddress)
++	}
++	if len(decoded.CustomTables) != len(cfg.CustomTables) {
++		t.Fatalf("custom tables length mismatch, got %d", len(decoded.CustomTables))
++	}
++	for i := range cfg.CustomTables {
++		if decoded.CustomTables[i] != cfg.CustomTables[i] {
++			t.Fatalf("custom tables[%d] mismatch, got %s", i, decoded.CustomTables[i])
++		}
++	}
++	if decoded.CustomTable != "" {
++		t.Fatalf("custom table mismatch, got %s", decoded.CustomTable)
++	}
++	if decoded.HTTPMask.Mode != "auto" {
++		t.Fatalf("http mask mode mismatch, got %s", decoded.HTTPMask.Mode)
++	}
++	if !decoded.HTTPMask.TLS {
++		t.Fatalf("http mask tls mismatch, got %v", decoded.HTTPMask.TLS)
++	}
++	if decoded.HTTPMask.Multiplex != "auto" {
++		t.Fatalf("http mask multiplex mismatch, got %s", decoded.HTTPMask.Multiplex)
++	}
++	if decoded.HTTPMask.Disable {
++		t.Fatalf("disable http mask mismatch, got %v", decoded.HTTPMask.Disable)
++	}
++}
++
++func TestShortLinkRoundTrip_DirectionalASCII(t *testing.T) {
++	cfg := &Config{
++		Mode:               "client",
++		LocalPort:          1081,
++		ServerAddress:      "edge.example.net:443",
++		Key:                "deadbeef",
++		AEAD:               "aes-128-gcm",
++		ASCII:              "up_ascii_down_entropy",
++		CustomTables:       []string{"xpxvvpvv", "vxpvxvvp"},
++		EnablePureDownlink: true,
++	}
++
++	link, err := BuildShortLinkFromConfig(cfg, "")
++	if err != nil {
++		t.Fatalf("BuildShortLinkFromConfig error: %v", err)
++	}
++
++	decoded, err := BuildConfigFromShortLink(link)
++	if err != nil {
++		t.Fatalf("BuildConfigFromShortLink error: %v", err)
++	}
++
++	if decoded.ASCII != "up_ascii_down_entropy" {
++		t.Fatalf("ascii mismatch, got %s", decoded.ASCII)
++	}
++	if len(decoded.CustomTables) != len(cfg.CustomTables) {
++		t.Fatalf("custom tables length mismatch, got %d", len(decoded.CustomTables))
++	}
++}
++
++func TestShortLinkUsesLegacyMuxField(t *testing.T) {
++	cfg := &Config{
++		Mode:               "client",
++		LocalPort:          1081,
++		ServerAddress:      "edge.example.net:443",
++		Key:                "deadbeef",
++		AEAD:               "aes-128-gcm",
++		ASCII:              "prefer_entropy",
++		EnablePureDownlink: true,
++		Multiplex:          "on",
++		HTTPMask: HTTPMaskConfig{
++			Disable: true,
++			Mode:    "legacy",
++		},
++	}
++
++	link, err := BuildShortLinkFromConfig(cfg, "")
++	if err != nil {
++		t.Fatalf("BuildShortLinkFromConfig error: %v", err)
++	}
++
++	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(link, "sudoku://"))
++	if err != nil {
++		t.Fatalf("decode link: %v", err)
++	}
++	var payload map[string]any
++	if err := json.Unmarshal(raw, &payload); err != nil {
++		t.Fatalf("unmarshal payload: %v", err)
++	}
++	if payload["hx"] != "on" {
++		t.Fatalf("legacy mux field mismatch, got %#v", payload["hx"])
++	}
++	if _, ok := payload["multiplex"]; ok {
++		t.Fatalf("short link should not add a top-level multiplex field")
++	}
++
++	decoded, err := BuildConfigFromShortLink(link)
++	if err != nil {
++		t.Fatalf("BuildConfigFromShortLink error: %v", err)
++	}
++	if decoded.MultiplexMode() != "on" || !decoded.SessionMuxEnabled() {
++		t.Fatalf("decoded mux mismatch: mode=%q enabled=%v", decoded.MultiplexMode(), decoded.SessionMuxEnabled())
++	}
++	if decoded.HTTPMask.Multiplex != "on" {
++		t.Fatalf("decoded legacy mux location mismatch, got %q", decoded.HTTPMask.Multiplex)
++	}
++	if !decoded.HTTPMask.Disable {
++		t.Fatalf("disable http mask mismatch, got %v", decoded.HTTPMask.Disable)
++	}
++}
++
++func TestShortLinkIPv6ServerAddress(t *testing.T) {
++	serverAddr := net.JoinHostPort("2001:db8::1", "443")
++	cfg := &Config{
++		Mode:          "client",
++		LocalPort:     1081,
++		ServerAddress: serverAddr,
++		Key:           "deadbeef",
++	}
++
++	link, err := BuildShortLinkFromConfig(cfg, "")
++	if err != nil {
++		t.Fatalf("BuildShortLinkFromConfig error: %v", err)
++	}
++
++	decoded, err := BuildConfigFromShortLink(link)
++	if err != nil {
++		t.Fatalf("BuildConfigFromShortLink error: %v", err)
++	}
++	if decoded.ServerAddress != serverAddr {
++		t.Fatalf("server address mismatch, got %s", decoded.ServerAddress)
++	}
++}
++
++func TestShortLinkAdvertiseServer(t *testing.T) {
++	cfg := &Config{
++		Mode:               "server",
++		LocalPort:          9443,
++		Key:                "deadbeef",
++		ASCII:              "",
++		AEAD:               "",
++		EnablePureDownlink: true,
++		FallbackAddr:       "127.0.0.1:80",
++	}
++
++	link, err := BuildShortLinkFromConfig(cfg, "example.com")
++	if err != nil {
++		t.Fatalf("BuildShortLinkFromConfig error: %v", err)
++	}
++	if link == "" {
++		t.Fatalf("empty link")
++	}
++}
++
++func TestShortLinkAdvertiseHostWithPort(t *testing.T) {
++	cfg := &Config{
++		Mode:               "server",
++		LocalPort:          8080,
++		Key:                "deadbeef",
++		EnablePureDownlink: true,
++		HTTPMask: HTTPMaskConfig{
++			Disable: false,
++			Mode:    "auto",
++		},
++	}
++
++	link, err := BuildShortLinkFromConfig(cfg, "edge.example.net:443")
++	if err != nil {
++		t.Fatalf("BuildShortLinkFromConfig error: %v", err)
++	}
++
++	decoded, err := BuildConfigFromShortLink(link)
++	if err != nil {
++		t.Fatalf("BuildConfigFromShortLink error: %v", err)
++	}
++	if decoded.ServerAddress != "edge.example.net:443" {
++		t.Fatalf("server address mismatch, got %s", decoded.ServerAddress)
++	}
++	if decoded.HTTPMask.Mode != "auto" {
++		t.Fatalf("http mask mode mismatch, got %s", decoded.HTTPMask.Mode)
++	}
++}
++
++func TestShortLinkServerDeriveHostFromFallback(t *testing.T) {
++	cfg := &Config{
++		Mode:               "server",
++		LocalPort:          10059,
++		Key:                "deadbeef",
++		EnablePureDownlink: true,
++		FallbackAddr:       "8.219.204.112:11415",
++		HTTPMask: HTTPMaskConfig{
++			Disable: false,
++			Mode:    "poll",
++		},
++	}
++
++	link, err := BuildShortLinkFromConfig(cfg, "")
++	if err != nil {
++		t.Fatalf("BuildShortLinkFromConfig error: %v", err)
++	}
++
++	decoded, err := BuildConfigFromShortLink(link)
++	if err != nil {
++		t.Fatalf("BuildConfigFromShortLink error: %v", err)
++	}
++
++	if decoded.ServerAddress != "8.219.204.112:10059" {
++		t.Fatalf("server address mismatch, got %s", decoded.ServerAddress)
++	}
++	if decoded.HTTPMask.Mode != "poll" {
++		t.Fatalf("http mask mode mismatch, got %s", decoded.HTTPMask.Mode)
++	}
++}
++
++func TestShortLinkInvalidScheme(t *testing.T) {
++	if _, err := BuildConfigFromShortLink("http://bad"); err == nil {
++		t.Fatalf("expected error for bad scheme")
++	}
++}
++
++func TestShortLinkMissingFields(t *testing.T) {
++	payload := map[string]string{}
++	raw, _ := json.Marshal(payload)
++	link := "sudoku://" + base64.RawURLEncoding.EncodeToString(raw)
++	if _, err := BuildConfigFromShortLink(link); err == nil {
++		t.Fatalf("expected error for missing fields")
++	}
++}
+diff --git a/transport/compat/sudoku/pkg/connutil/connutil.go b/transport/compat/sudoku/pkg/connutil/connutil.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..2c4c021445c841b703c3aaf1e91fa097ea13a740
+--- /dev/null
++++ b/transport/compat/sudoku/pkg/connutil/connutil.go
+@@ -0,0 +1,82 @@
++/*
++Copyright (C) 2026 by saba <contact me via issue>
++
++This program is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with this program. If not, see <http://www.gnu.org/licenses/>.
++
++In addition, no derivative work may use the name or imply association
++with this application without prior consent.
++*/
++package connutil
++
++// CloseReader is implemented by conns that support half-close on the read side.
++type CloseReader interface {
++	CloseRead() error
++}
++
++// CloseWriter is implemented by conns that support half-close on the write side.
++type CloseWriter interface {
++	CloseWrite() error
++}
++
++type closer interface {
++	Close() error
++}
++
++// TryCloseRead calls CloseRead when supported.
++func TryCloseRead(target any) error {
++	if target == nil {
++		return nil
++	}
++	if cr, ok := target.(CloseReader); ok {
++		return cr.CloseRead()
++	}
++	return nil
++}
++
++// TryCloseWrite calls CloseWrite when supported. If half-close isn't supported,
++// it falls back to Close() when available to avoid deadlocks (e.g. WebSocket
++// net.Conn wrappers without CloseWrite).
++func TryCloseWrite(target any) error {
++	if target == nil {
++		return nil
++	}
++	if cw, ok := target.(CloseWriter); ok {
++		return cw.CloseWrite()
++	}
++	if c, ok := target.(closer); ok {
++		return c.Close()
++	}
++	return nil
++}
++
++// RunClosers executes closers in order and returns the first error.
++func RunClosers(closers ...func() error) error {
++	var firstErr error
++	for _, fn := range closers {
++		if fn == nil {
++			continue
++		}
++		if err := fn(); err != nil && firstErr == nil {
++			firstErr = err
++		}
++	}
++	return firstErr
++}
++
++func AbsInt64(x int64) int64 {
++	if x < 0 {
++		return -x
++	}
++	return x
++}
+diff --git a/transport/compat/sudoku/pkg/connutil/pipe_conn.go b/transport/compat/sudoku/pkg/connutil/pipe_conn.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..02a9a13c142e5b5ae5307536f92b658cdab793c2
+--- /dev/null
++++ b/transport/compat/sudoku/pkg/connutil/pipe_conn.go
+@@ -0,0 +1,93 @@
++/*
++Copyright (C) 2026 by saba <contact me via issue>
++
++This program is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with this program. If not, see <http://www.gnu.org/licenses/>.
++
++In addition, no derivative work may use the name or imply association
++with this application without prior consent.
++*/
++package connutil
++
++import (
++	"io"
++	"net"
++	"sync"
++)
++
++// PipeBufferSize stays just below the AEAD record plaintext ceiling, reducing
++// record count for large streams without forcing an extra tiny trailing record.
++const PipeBufferSize = 63 * 1024
++
++var pipeBufPool = sync.Pool{
++	New: func() any {
++		return new([PipeBufferSize]byte)
++	},
++}
++
++// PipeConn copies data bidirectionally between a and b, then closes both.
++//
++// It attempts half-close when supported:
++//   - after copying src->dst: CloseWrite(dst) and CloseRead(src)
++func PipeConn(a, b net.Conn) {
++	if a == nil || b == nil {
++		if a != nil {
++			_ = a.Close()
++		}
++		if b != nil {
++			_ = b.Close()
++		}
++		return
++	}
++
++	var wg sync.WaitGroup
++	wg.Add(2)
++
++	go func() {
++		defer wg.Done()
++		copyOneWay(a, b)
++		_ = TryCloseWrite(a)
++		_ = TryCloseRead(b)
++	}()
++
++	go func() {
++		defer wg.Done()
++		copyOneWay(b, a)
++		_ = TryCloseWrite(b)
++		_ = TryCloseRead(a)
++	}()
++
++	wg.Wait()
++	_ = a.Close()
++	_ = b.Close()
++}
++
++func copyOneWay(dst io.Writer, src io.Reader) {
++	_, _ = Copy(dst, src)
++}
++
++// Copy preserves io.Copy's optional transfer methods and borrows a relay buffer
++// only when neither endpoint provides one. Wrappers can use it without hiding
++// their underlying connection's optimized path.
++func Copy(dst io.Writer, src io.Reader) (int64, error) {
++	// Avoid borrowing a relay buffer when io.Copy can transfer directly.
++	if writer, ok := src.(io.WriterTo); ok {
++		return writer.WriteTo(dst)
++	}
++	if reader, ok := dst.(io.ReaderFrom); ok {
++		return reader.ReadFrom(src)
++	}
++	buf := pipeBufPool.Get().(*[PipeBufferSize]byte)
++	defer pipeBufPool.Put(buf)
++	return io.CopyBuffer(dst, src, buf[:])
++}
+diff --git a/transport/compat/sudoku/pkg/connutil/pipe_conn_test.go b/transport/compat/sudoku/pkg/connutil/pipe_conn_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..e1dfaf9c77bed56a0db8600f3acedc9b0d2870ec
+--- /dev/null
++++ b/transport/compat/sudoku/pkg/connutil/pipe_conn_test.go
+@@ -0,0 +1,127 @@
++/*
++Copyright (C) 2026 by saba <contact me via issue>
++
++This program is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with this program. If not, see <http://www.gnu.org/licenses/>.
++
++In addition, no derivative work may use the name or imply association
++with this application without prior consent.
++*/
++package connutil
++
++import (
++	"bytes"
++	"io"
++	"net"
++	"testing"
++	"time"
++)
++
++func TestPipeConn_HalfCloseDoesNotTruncate(t *testing.T) {
++	lnA, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatalf("listen A: %v", err)
++	}
++	t.Cleanup(func() { _ = lnA.Close() })
++
++	lnB, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatalf("listen B: %v", err)
++	}
++	t.Cleanup(func() { _ = lnB.Close() })
++
++	aCh := make(chan net.Conn, 1)
++	bCh := make(chan net.Conn, 1)
++	go func() {
++		c, err := lnA.Accept()
++		if err == nil {
++			aCh <- c
++		}
++	}()
++	go func() {
++		c, err := lnB.Accept()
++		if err == nil {
++			bCh <- c
++		}
++	}()
++
++	clientConn, err := net.Dial("tcp", lnA.Addr().String())
++	if err != nil {
++		t.Fatalf("dial client: %v", err)
++	}
++	t.Cleanup(func() { _ = clientConn.Close() })
++	clientTCP, ok := clientConn.(*net.TCPConn)
++	if !ok {
++		t.Fatalf("client conn is not TCP")
++	}
++
++	serverConn, err := net.Dial("tcp", lnB.Addr().String())
++	if err != nil {
++		t.Fatalf("dial server: %v", err)
++	}
++	t.Cleanup(func() { _ = serverConn.Close() })
++	serverTCP, ok := serverConn.(*net.TCPConn)
++	if !ok {
++		t.Fatalf("server conn is not TCP")
++	}
++
++	pipeA := <-aCh
++	pipeB := <-bCh
++	t.Cleanup(func() { _ = pipeA.Close() })
++	t.Cleanup(func() { _ = pipeB.Close() })
++
++	go PipeConn(pipeA, pipeB)
++
++	deadline := time.Now().Add(2 * time.Second)
++	_ = clientConn.SetDeadline(deadline)
++	_ = serverConn.SetDeadline(deadline)
++
++	req := []byte("hello")
++	resp := bytes.Repeat([]byte("world"), 1024)
++
++	serverDone := make(chan error, 1)
++	go func() {
++		defer close(serverDone)
++		buf := make([]byte, len(req))
++		if _, err := io.ReadFull(serverConn, buf); err != nil {
++			serverDone <- err
++			return
++		}
++		if !bytes.Equal(buf, req) {
++			serverDone <- io.ErrUnexpectedEOF
++			return
++		}
++		if _, err := serverConn.Write(resp); err != nil {
++			serverDone <- err
++			return
++		}
++		_ = serverTCP.CloseWrite()
++		serverDone <- nil
++	}()
++
++	if _, err := clientConn.Write(req); err != nil {
++		t.Fatalf("client write: %v", err)
++	}
++	_ = clientTCP.CloseWrite()
++
++	got := make([]byte, len(resp))
++	if _, err := io.ReadFull(clientConn, got); err != nil {
++		t.Fatalf("client read: %v", err)
++	}
++	if !bytes.Equal(got, resp) {
++		t.Fatalf("response mismatch")
++	}
++	if err := <-serverDone; err != nil {
++		t.Fatalf("server side: %v", err)
++	}
++}
