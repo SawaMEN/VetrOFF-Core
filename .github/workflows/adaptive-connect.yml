@@ -367,10 +367,14 @@ jobs:
           mkdir -p macos/Core
           ditto -x -k "$sdk/HiddifyCore-macos-universal.xcframework.zip" macos/Core
           HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          # Xcode checks PacketTunnel's supported destinations before applying
+          # command-line ARCHS. Allow both CPUs in this temporary checkout.
+          sed -i '' 's/^    ARCHS: arm64$/    ARCHS: "$(ARCHS_STANDARD)"/' macos/project.yml
+          grep -Fxq '    ARCHS: "$(ARCHS_STANDARD)"' macos/project.yml
           VETROFF_ADAPTIVE_CORE=1 bash macos/scripts/generate-xcode-project.sh
           # Run the tests on the host CPU, then build the Apple Silicon app separately.
           xcodebuild -project macos/VetrOFF.xcodeproj -scheme VetrOFF -configuration Debug \
-            -destination 'platform=macOS,arch=x86_64' -derivedDataPath "$RUNNER_TEMP/adaptive-tests" \
+            -destination 'platform=macOS,name=My Mac' -derivedDataPath "$RUNNER_TEMP/adaptive-tests" \
             ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO ENABLE_DEBUG_DYLIB=NO CODE_SIGNING_ALLOWED=NO \
             -only-testing:VetrOFFTests/AdaptiveHistoryProtocolTests test
           xcodebuild -project macos/VetrOFF.xcodeproj -scheme VetrOFF -configuration Debug \
