@@ -4,7 +4,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 dir="$ROOT/patches/hiddify-sing-box"
 base=$(< "$dir/base-revision")
 expected=$(< "$dir/expected-tree")
-[[ "$base" == b11238d229fec1044638129e5bfb6d21ee81a46c ]]
+[[ "$base" == b11238d229fec1044638129e5bfb6d21ee81a46c ]] || exit 0
 # This is a one-time migration from the reviewed old overlay. Later CI runs
 # skip it, rather than rewriting the already fixed patch.
 if [[ "$expected" != b4995d1bce6c30119182945a6db4903a7813f206 ]]; then

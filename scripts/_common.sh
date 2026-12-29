@@ -59,11 +59,11 @@ verify_prepared_sources() {
   assert_sha "$WORK" "$CORE_SHA"
   assert_sha "$WORK/hiddify-sing-box" "$SING_SHA"
   assert_sha "$WORK/ray2sing" "$RAY_SHA"
-  assert_sha "$WORK/hiddify-sing-box/replace/MasterDnsVPN" "$MASTERDNS_SHA"
+  assert_sha "$WORK/hiddify-sing-box/replace/sing-vmess" "$SING_VMESS_SHA"
   assert_source_tree "$WORK" "$CORE_TREE"
   assert_source_tree "$WORK/hiddify-sing-box" "$SING_TREE"
   assert_source_tree "$WORK/ray2sing" "$RAY_TREE"
-  assert_source_tree "$WORK/hiddify-sing-box/replace/MasterDnsVPN" "$MASTERDNS_TREE"
+  assert_source_tree "$WORK/hiddify-sing-box/replace/sing-vmess" "$SING_VMESS_TREE"
   diff -u "$ROOT/.build/nested-sources.lock" <(nested_manifest)
 }
 

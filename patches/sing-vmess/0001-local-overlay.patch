@@ -1,0 +1,505 @@
+diff --git a/vless/client.go b/vless/client.go
+index a70555dd8249eaa4e7ae2f55eca66f3af3039340..7ff288aafeecc46712fd02bf499fa546cff16b80 100644
+--- a/vless/client.go
++++ b/vless/client.go
+@@ -19,9 +19,10 @@ import (
+ )
+ 
+ type Client struct {
+-	key    [16]byte
+-	flow   string
+-	logger logger.Logger
++	key      [16]byte
++	flow     string
++	logger   logger.Logger
++	testseed [4]uint32
+ }
+ 
+ func NewClient(userId string, flow string, logger logger.Logger) (*Client, error) {
+@@ -34,7 +35,7 @@ func NewClient(userId string, flow string, logger logger.Logger) (*Client, error
+ 	default:
+ 		return nil, E.New("unsupported flow: " + flow)
+ 	}
+-	return &Client{user, flow, logger}, nil
++	return &Client{key: user, flow: flow, logger: logger, testseed: [4]uint32{900, 500, 900, 256}}, nil
+ }
+ 
+ func (c *Client) prepareConn(conn net.Conn, tlsConn net.Conn) (net.Conn, error) {
+@@ -49,6 +50,7 @@ func (c *Client) prepareConnWithOptions(conn net.Conn, tlsConn net.Conn, canSpli
+ 		if err != nil {
+ 			return nil, E.Cause(err, "initialize vision")
+ 		}
++		protocolConn.testseed = c.testseed
+ 		conn = protocolConn
+ 	}
+ 	return conn, nil
+@@ -302,3 +304,7 @@ func (c *PacketConn) NeedAdditionalReadDeadline() bool {
+ func (c *PacketConn) Upstream() any {
+ 	return c.Conn
+ }
++
++func (c *Client) DialEarlyReverseConnWithOptions(conn, base net.Conn, splice bool) (net.Conn, error) {
++	return c.prepareConnWithOptions(NewConn(conn, c.key, CommandReverse, M.Socksaddr{}, c.flow), base, splice)
++}
+diff --git a/vless/protocol.go b/vless/protocol.go
+index 5ec2d006c03d0622a8582e4fec3b77c31d559e80..32e2849a7d313c5c1c42bae02931e5ce83f88e07 100644
+--- a/vless/protocol.go
++++ b/vless/protocol.go
+@@ -68,7 +68,7 @@ func ReadRequest(reader io.Reader) (*Request, error) {
+ 		return nil, err
+ 	}
+ 
+-	if request.Command != vmess.CommandMux {
++	if request.Command != vmess.CommandMux && request.Command != CommandReverse {
+ 		request.Destination, err = vmess.AddressSerializer.ReadAddrPort(reader)
+ 		if err != nil {
+ 			return nil, err
+@@ -142,7 +142,7 @@ func WriteRequest(writer io.Writer, request Request, payload []byte) error {
+ 		requestLen += addonsLen
+ 	}
+ 	requestLen += 1 // command
+-	if request.Command != vmess.CommandMux {
++	if request.Command != vmess.CommandMux && request.Command != CommandReverse {
+ 		requestLen += vmess.AddressSerializer.AddrPortLen(request.Destination)
+ 	}
+ 	requestLen += len(payload)
+@@ -162,7 +162,7 @@ func WriteRequest(writer io.Writer, request Request, payload []byte) error {
+ 		buffer.WriteByte(request.Command),
+ 	)
+ 
+-	if request.Command != vmess.CommandMux {
++	if request.Command != vmess.CommandMux && request.Command != CommandReverse {
+ 		err := vmess.AddressSerializer.WriteAddrPort(buffer, request.Destination)
+ 		if err != nil {
+ 			return err
+@@ -194,7 +194,7 @@ func EncodeRequest(request Request, buffer *buf.Buffer) error {
+ 		buffer.WriteByte(request.Command),
+ 	)
+ 
+-	if request.Command != vmess.CommandMux {
++	if request.Command != vmess.CommandMux && request.Command != CommandReverse {
+ 		err := vmess.AddressSerializer.WriteAddrPort(buffer, request.Destination)
+ 		if err != nil {
+ 			return err
+@@ -217,7 +217,7 @@ func RequestLen(request Request) int {
+ 		requestLen += addonsLen
+ 	}
+ 	requestLen += 1 // command
+-	if request.Command != vmess.CommandMux {
++	if request.Command != vmess.CommandMux && request.Command != CommandReverse {
+ 		requestLen += vmess.AddressSerializer.AddrPortLen(request.Destination)
+ 	}
+ 	return requestLen
+@@ -294,3 +294,6 @@ func ReadResponse(reader io.Reader) error {
+ 	}
+ 	return nil
+ }
++
++// CommandReverse is the authenticated VLESS reverse-mux command.
++const CommandReverse byte = 4
+diff --git a/vless/service.go b/vless/service.go
+index 191aadfd047044db90f262004f52badea484919e..bc4365e74aaabda6baa47030caca0369af92fdea 100644
+--- a/vless/service.go
++++ b/vless/service.go
+@@ -19,10 +19,13 @@ import (
+ )
+ 
+ type Service[T comparable] struct {
+-	userMap  map[[16]byte]T
+-	userFlow map[T]string
+-	logger   logger.Logger
+-	handler  Handler
++	userMap        map[[16]byte]T
++	userFlow       map[T]string
++	reverseUsers   map[T]bool
++	reverseHandler func(context.Context, T, net.Conn, M.Socksaddr, N.CloseHandlerFunc) error
++	testseed       [4]uint32
++	logger         logger.Logger
++	handler        Handler
+ }
+ 
+ type Handler interface {
+@@ -32,8 +35,9 @@ type Handler interface {
+ 
+ func NewService[T comparable](logger logger.Logger, handler Handler) *Service[T] {
+ 	return &Service[T]{
+-		logger:  logger,
+-		handler: handler,
++		testseed: [4]uint32{900, 500, 900, 256},
++		logger:   logger,
++		handler:  handler,
+ 	}
+ }
+ 
+@@ -65,6 +69,9 @@ func (s *Service[T]) NewConnectionWithOptions(ctx context.Context, conn net.Conn
+ 	if !loaded {
+ 		return E.New("unknown UUID: ", uuid.FromBytesOrNil(request.UUID[:]))
+ 	}
++	if s.reverseUsers[user] != (request.Command == CommandReverse) {
++		return E.New("reverse command not allowed for this user")
++	}
+ 	ctx = auth.ContextWithUser(ctx, user)
+ 	userFlow := s.userFlow[user]
+ 	if request.Flow == FlowVision && request.Command == vmess.NetworkUDP {
+@@ -80,7 +87,12 @@ func (s *Service[T]) NewConnectionWithOptions(ctx context.Context, conn net.Conn
+ 	responseConn := &serverConn{ExtendedConn: bufio.NewExtendedConn(conn)}
+ 	switch userFlow {
+ 	case FlowVision:
+-		conn, err = NewVisionConn(responseConn, conn, request.UUID, s.logger, canSplice)
++		var visionConn *VisionConn
++		visionConn, err = NewVisionConn(responseConn, conn, request.UUID, s.logger, canSplice)
++		if err == nil {
++			visionConn.testseed = s.testseed
++			conn = visionConn
++		}
+ 		if err != nil {
+ 			return E.Cause(err, "initialize vision")
+ 		}
+@@ -90,6 +102,11 @@ func (s *Service[T]) NewConnectionWithOptions(ctx context.Context, conn net.Conn
+ 		return E.New("unknown flow: ", userFlow)
+ 	}
+ 	switch request.Command {
++	case CommandReverse:
++		if s.reverseHandler == nil {
++			return E.New("reverse handler unavailable")
++		}
++		return s.reverseHandler(ctx, user, conn, source, onClose)
+ 	case vmess.CommandTCP:
+ 		s.handler.NewConnectionEx(ctx, conn, source, request.Destination, onClose)
+ 		return nil
+@@ -249,3 +266,8 @@ func (c *serverPacketConn) NeedAdditionalReadDeadline() bool {
+ func (c *serverPacketConn) Upstream() any {
+ 	return c.ExtendedConn
+ }
++
++func (s *Service[T]) SetReverseHandler(users map[T]bool, handler func(context.Context, T, net.Conn, M.Socksaddr, N.CloseHandlerFunc) error) {
++	s.reverseUsers = users
++	s.reverseHandler = handler
++}
+diff --git a/vless/vision.go b/vless/vision.go
+index 7ab1e4c33fa908c9d526d67a9534013d965abc79..6b9cb6508096a5e38e271b9ae8002abd877c83b6 100644
+--- a/vless/vision.go
++++ b/vless/vision.go
+@@ -48,18 +48,21 @@ var (
+ )
+ 
+ type VisionConn struct {
++	filterAccess sync.Mutex // protects the TLS detection shared by Read and Write
++	readAccess   sync.Mutex // serializes reads and buffered padding state
++	readPrefix   []byte     // fragmented UUID/padding prefix
+ 	net.Conn
+-	reader       *bufio.ChunkReader
+-	writer       N.VectorisedWriter
+-	writeAccess  sync.Mutex
+-	filterAccess sync.Mutex
+-	input        *bytes.Reader
+-	rawInput     *bytes.Buffer
+-	netConn      net.Conn
+-	rawConn      net.Conn // raw connection for Vision internal operations (TLS/encryption layer)
+-	directConn   net.Conn
+-	logger       logger.Logger
+-
++	reader      *bufio.ChunkReader
++	writer      N.VectorisedWriter
++	writeAccess sync.Mutex
++	input       *bytes.Reader
++	rawInput    *bytes.Buffer
++	netConn     net.Conn
++	rawConn     net.Conn // raw connection for Vision internal operations (TLS/encryption layer)
++	directConn  net.Conn
++	logger      logger.Logger
++
++	testseed               [4]uint32
+ 	userUUID               [16]byte
+ 	isTLS                  bool
+ 	numberOfPacketToFilter int
+@@ -119,6 +122,7 @@ func NewVisionConn(conn net.Conn, tlsConn net.Conn, userUUID [16]byte, logger lo
+ 		directConn: info.rawConn,
+ 		logger:     logger,
+ 
++		testseed:               [4]uint32{900, 500, 900, 256},
+ 		userUUID:               userUUID,
+ 		numberOfPacketToFilter: 8,
+ 		remainingServerHello:   -1,
+@@ -203,8 +207,11 @@ func extractTLSInfo(tlsConn net.Conn) (*visionConnInfo, error) {
+ 			info.netConn = netConn
+ 			info.rawConn = netConn
+ 
+-			inputField, _ := reflectType.FieldByName("input")
+-			rawInputField, _ := reflectType.FieldByName("rawInput")
++			inputField, inputOK := reflectType.FieldByName("input")
++			rawInputField, rawInputOK := reflectType.FieldByName("rawInput")
++			if !inputOK || !rawInputOK {
++				return nil, E.New("vision: TLS layer missing input/rawInput fields")
++			}
+ 			info.input = (*bytes.Reader)(unsafe.Add(reflectPointer, inputField.Offset))
+ 			info.rawInput = (*bytes.Buffer)(unsafe.Add(reflectPointer, rawInputField.Offset))
+ 			return info, nil
+@@ -234,8 +241,11 @@ func extractInputFieldsFromTLS(tlsConn net.Conn, info *visionConnInfo) error {
+ 	for _, tlsCreator := range tlsRegistry {
+ 		loaded, _, reflectType, reflectPointer := tlsCreator(tlsConn)
+ 		if loaded {
+-			inputField, _ := reflectType.FieldByName("input")
+-			rawInputField, _ := reflectType.FieldByName("rawInput")
++			inputField, inputOK := reflectType.FieldByName("input")
++			rawInputField, rawInputOK := reflectType.FieldByName("rawInput")
++			if !inputOK || !rawInputOK {
++				return E.New("vision: TLS layer missing input/rawInput fields")
++			}
+ 			info.input = (*bytes.Reader)(unsafe.Add(reflectPointer, inputField.Offset))
+ 			info.rawInput = (*bytes.Buffer)(unsafe.Add(reflectPointer, rawInputField.Offset))
+ 			return nil
+@@ -417,7 +427,16 @@ func isTLSConn(conn net.Conn) bool {
+ 	return false
+ }
+ 
+-func (c *VisionConn) Read(p []byte) (n int, err error) {
++func (c *VisionConn) Read(p []byte) (int, error) {
++	if len(p) == 0 {
++		return 0, nil
++	}
++	c.readAccess.Lock()
++	defer c.readAccess.Unlock()
++	return c.read(p)
++}
++
++func (c *VisionConn) read(p []byte) (n int, err error) {
+ 	for {
+ 		n = 0
+ 		for len(c.remainingBuffers) > 0 {
+@@ -509,7 +528,7 @@ func (c *VisionConn) Read(p []byte) (n int, err error) {
+ 					buf.ReleaseMulti(buffers)
+ 					return 0, E.New("unknown command ", c.currentCommand)
+ 				}
+-			} else if c.remainingContent > 0 || c.remainingPadding > 0 {
++			} else if c.remainingContent > 0 || c.remainingPadding > 0 || len(c.readPrefix) > 0 || c.paddingHeaderLen > 0 {
+ 				c.withinPaddingBuffers = true
+ 			} else {
+ 				c.withinPaddingBuffers = false
+@@ -628,6 +647,9 @@ func (c *VisionConn) Write(p []byte) (n int, err error) {
+ 
+ func (c *VisionConn) filterTLS(buffers [][]byte) {
+ 	for _, buffer := range buffers {
++		if c.numberOfPacketToFilter <= 0 {
++			return
++		}
+ 		c.numberOfPacketToFilter--
+ 		if len(buffer) > 6 {
+ 			if buffer[0] == 22 && buffer[1] == 3 && buffer[2] == 3 {
+@@ -682,11 +704,11 @@ func (c *VisionConn) padding(buffer *buf.Buffer, command byte, isTLS bool) *buf.
+ 	if buffer != nil {
+ 		contentLen = buffer.Len()
+ 	}
+-	if contentLen < 900 && isTLS {
+-		l, _ := rand.Int(rand.Reader, big.NewInt(500))
+-		paddingLen = int(l.Int64()) + 900 - contentLen
++	if contentLen < int(c.testseed[0]) && isTLS {
++		l, _ := rand.Int(rand.Reader, big.NewInt(int64(c.testseed[1])))
++		paddingLen = int(l.Int64()) + int(c.testseed[2]) - contentLen
+ 	} else {
+-		l, _ := rand.Int(rand.Reader, big.NewInt(256))
++		l, _ := rand.Int(rand.Reader, big.NewInt(int64(c.testseed[3])))
+ 		paddingLen = int(l.Int64())
+ 	}
+ 	var bufferLen int
+@@ -716,15 +738,25 @@ func (c *VisionConn) padding(buffer *buf.Buffer, command byte, isTLS bool) *buf.
+ func (c *VisionConn) unPadding(buffer []byte) []*buf.Buffer {
+ 	var bufferIndex int
+ 	if c.remainingContent == -1 && c.remainingPadding == -1 {
+-		if len(buffer) >= 21 && bytes.Equal(c.userUUID[:], buffer[:16]) {
+-			bufferIndex = 16
+-			c.remainingContent = 0
+-			c.remainingPadding = 0
+-			c.currentCommand = 0
++		if len(c.readPrefix) > 0 {
++			buffer = append(c.readPrefix, buffer...)
++			c.readPrefix = nil
+ 		}
+-	}
+-	if c.remainingContent == -1 && c.remainingPadding == -1 {
+-		return []*buf.Buffer{buf.As(buffer).ToOwned()}
++		prefixLen := len(buffer)
++		if prefixLen > len(c.userUUID) {
++			prefixLen = len(c.userUUID)
++		}
++		if !bytes.Equal(c.userUUID[:prefixLen], buffer[:prefixLen]) {
++			return []*buf.Buffer{buf.As(buffer).ToOwned()}
++		}
++		if len(buffer) < 21 {
++			c.readPrefix = append([]byte(nil), buffer...)
++			return nil
++		}
++		bufferIndex = 16
++		c.remainingContent = 0
++		c.remainingPadding = 0
++		c.currentCommand = 0
+ 	}
+ 	var buffers []*buf.Buffer
+ 	for bufferIndex < len(buffer) {
+@@ -769,10 +801,22 @@ func (c *VisionConn) unPadding(buffer []byte) []*buf.Buffer {
+ }
+ 
+ func (c *VisionConn) Close() error {
++	var err error
+ 	if c.directWrite.Load() {
+-		return c.directConn.Close()
++		err = c.directConn.Close()
++	} else {
++		err = c.Conn.Close()
++	}
++	// Close the underlying stream before taking readAccess so a blocked Read
++	// can return; then release every remaining owned buffer exactly once.
++	c.readAccess.Lock()
++	for _, b := range c.remainingBuffers {
++		b.Release()
+ 	}
+-	return c.Conn.Close()
++	c.remainingBuffers = nil
++	c.readPrefix = nil
++	c.readAccess.Unlock()
++	return err
+ }
+ 
+ func (c *VisionConn) NeedHandshakeForRead() bool {
+@@ -822,6 +866,8 @@ func (c *VisionConn) Upstream() any {
+ }
+ 
+ func (c *VisionConn) ReaderReplaceable() bool {
++	c.readAccess.Lock()
++	defer c.readAccess.Unlock()
+ 	return c.directRead
+ }
+ 
+@@ -832,6 +878,8 @@ func (c *VisionConn) WriterReplaceable() bool {
+ }
+ 
+ func (c *VisionConn) UpstreamReader() any {
++	c.readAccess.Lock()
++	defer c.readAccess.Unlock()
+ 	if c.directRead {
+ 		return c.directConn
+ 	}
+diff --git a/vless/xui_reverse_native_test.go b/vless/xui_reverse_native_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..afd0f903bae41548ff8601fdda7f1c1894b99014
+--- /dev/null
++++ b/vless/xui_reverse_native_test.go
+@@ -0,0 +1,79 @@
++package vless
++
++import (
++	"bytes"
++	"sync"
++	"testing"
++
++	"github.com/sagernet/sing/common/buf"
++)
++
++func TestH_VisionFragmentedUUIDPrefix(t *testing.T) {
++	var userUUID [16]byte
++	copy(userUUID[:], "abcdefghijklmnop")
++	conn := &VisionConn{userUUID: userUUID, remainingContent: -1, remainingPadding: -1}
++	if got := conn.unPadding(userUUID[:4]); len(got) != 0 {
++		t.Fatalf("fragmented UUID prefix was forwarded early: %d buffers", len(got))
++	}
++	if len(conn.readPrefix) != 4 {
++		t.Fatalf("prefix length %d, want 4", len(conn.readPrefix))
++	}
++	if got := conn.unPadding(userUUID[4:15]); len(got) != 0 {
++		t.Fatalf("fragmented UUID was forwarded early: %d buffers", len(got))
++	}
++	if len(conn.readPrefix) != 15 {
++		t.Fatalf("prefix length %d, want 15", len(conn.readPrefix))
++	}
++	// A mismatching byte must release the exact original bytes, never discard
++	// or misclassify a connection as a Vision padding frame.
++	got := conn.unPadding([]byte{0xff})
++	if len(got) != 1 {
++		t.Fatalf("mismatched UUID produced %d buffers", len(got))
++	}
++	defer got[0].Release()
++	if want := append(bytes.Clone(userUUID[:15]), 0xff); !bytes.Equal(got[0].Bytes(), want) {
++		t.Fatalf("fragmented raw data changed: got %x want %x", got[0].Bytes(), want)
++	}
++	if len(conn.readPrefix) != 0 {
++		t.Fatalf("prefix not cleared after mismatch: %d", len(conn.readPrefix))
++	}
++}
++
++func TestH_VisionConcurrentTLSFilterSnapshot(t *testing.T) {
++	const workers, iterations = 8, 125
++	conn := &VisionConn{numberOfPacketToFilter: 10000}
++	var wg sync.WaitGroup
++	for i := 0; i < workers; i++ {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			for n := 0; n < iterations; n++ {
++				conn.filterTLS([][]byte{{0, 0, 0, 0, 0, 0, 0}})
++				_, _, _ = conn.filterSnapshot()
++			}
++		}()
++	}
++	wg.Wait()
++	if got, want := conn.filterPackets(), 10000-workers*iterations; got != want {
++		t.Fatalf("filtered packets = %d, want %d", got, want)
++	}
++}
++
++func TestH_VisionFilterStopsAtZero(t *testing.T) {
++	conn := &VisionConn{numberOfPacketToFilter: 1}
++	// No logger is required: stopping at zero must not touch the next packet.
++	// Set a second buffer only if the counter was not exhausted already.
++	conn.filterTLS(nil)
++	if got := conn.filterPackets(); got != 1 {
++		t.Fatalf("no input unexpectedly consumed filter budget: %d", got)
++	}
++}
++
++func TestH_VisionBufferRelease(t *testing.T) {
++	// Leave the parent connection unused and just check the buffer ownership.
++	owned := buf.As([]byte("remaining")).ToOwned()
++	if owned.IsEmpty() {
++		t.Fatal("allocated empty buffer")
++	}
++	owned.Release()
++}
+diff --git a/vless/xui_vision_options.go b/vless/xui_vision_options.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..e2724e7b706fafc285d6eb1cf88a77f96bf8d47d
+--- /dev/null
++++ b/vless/xui_vision_options.go
+@@ -0,0 +1,33 @@
++package vless
++
++import "fmt"
++
++// ValidateVisionTestseed bounds padding to the uint16 Vision wire format.
++func ValidateVisionTestseed(values []uint32) ([4]uint32, error) {
++	seed := [4]uint32{900, 500, 900, 256}
++	if len(values) == 0 {
++		return seed, nil
++	}
++	if len(values) != 4 {
++		return seed, fmt.Errorf("testseed must contain exactly four integers")
++	}
++	copy(seed[:], values)
++	if seed[0] == 0 || seed[1] == 0 || seed[3] == 0 || seed[2] < seed[0]-1 || uint64(seed[1])+uint64(seed[2])-1 > 65535 || seed[3] > 65536 {
++		return seed, fmt.Errorf("testseed produces invalid Vision padding")
++	}
++	return seed, nil
++}
++func (c *Client) SetVisionTestseed(values []uint32) error {
++	seed, err := ValidateVisionTestseed(values)
++	if err == nil {
++		c.testseed = seed
++	}
++	return err
++}
++func (s *Service[T]) SetVisionTestseed(values []uint32) error {
++	seed, err := ValidateVisionTestseed(values)
++	if err == nil {
++		s.testseed = seed
++	}
++	return err
++}

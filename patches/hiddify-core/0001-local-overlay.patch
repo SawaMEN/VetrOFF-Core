@@ -1,3 +1,62 @@
+diff --git a/.fpm_openwrt b/.fpm_openwrt
+new file mode 100644
+index 0000000000000000000000000000000000000000..aef7f8a1022be49a3392a6c3c4e368216512c7bf
+--- /dev/null
++++ b/.fpm_openwrt
+@@ -0,0 +1,27 @@
++-s dir
++--name hiddify-core
++--category net
++--license GPL-3.0-or-later
++--description "The universal proxy platform."
++--url "https://hiddify.com/"
++--maintainer "hiddify <wrt@hiddify.com>"
++--no-deb-generate-changes
++
++--config-files /etc/config/hiddify
++--config-files /etc/hiddify/config.json
++
++--depends ca-bundle
++--depends kmod-inet-diag
++--depends kmod-tun
++--depends firewall4
++--depends kmod-nft-queue
++
++--before-remove release/config/openwrt.prerm
++
++release/config/config.json=/etc/hiddify/config.json
++
++release/config/openwrt.conf=/etc/config/hiddify
++release/config/openwrt.init=/etc/init.d/hiddify
++release/config/openwrt.keep=/lib/upgrade/keep.d/hiddify 
++
++LICENSE.md=/usr/share/licenses/hiddify-core/LICENSE.md
+\ No newline at end of file
+diff --git a/Makefile b/Makefile
+index 1761f4898f068901ca97caebe3d2ca0aca531b4b..61e1d9e099bd85d8d03ded5c82dfa85992f04233 100644
+--- a/Makefile
++++ b/Makefile
+@@ -338,9 +338,9 @@ linux-custom: prepare  install_cronet
+ 	make webui
+ 
+ macos-amd64:
+-	env GOOS=darwin GOARCH=amd64 CGO_CFLAGS="-mmacosx-version-min=13.0 -O2" CGO_LDFLAGS="-mmacosx-version-min=13.0 -O2 -Wl,-no_warn_duplicate_libraries" CGO_ENABLED=1 go build $(SMALL_GOFLAGS) -trimpath -ldflags="$(LINKNAME_LDFLAGS) $(EMBED_LDFLAGS)" -tags $(call tags,$(TAGS) $(MACOS_ADD_TAGS)) -buildmode=c-shared -o $(BINDIR)/$(LIBNAME)-amd64.dylib ./platform/desktop
++	env GOOS=darwin GOARCH=amd64 CGO_CFLAGS="-mmacosx-version-min=13.0 -O2" CGO_LDFLAGS="-mmacosx-version-min=13.0 -O2 -Wl,-no_warn_duplicate_libraries" CGO_ENABLED=1 go build $(SMALL_GOFLAGS) -trimpath -ldflags="$(LINKNAME_LDFLAGS) $(CODE_VERSION) $(EMBED_LDFLAGS)" -tags $(call tags,$(TAGS) $(MACOS_ADD_TAGS)) -buildmode=c-shared -o $(BINDIR)/$(LIBNAME)-amd64.dylib ./platform/desktop
+ macos-arm64:
+-	env GOOS=darwin GOARCH=arm64 CGO_CFLAGS="-mmacosx-version-min=13.0 -O2" CGO_LDFLAGS="-mmacosx-version-min=13.0 -O2 -Wl,-no_warn_duplicate_libraries" CGO_ENABLED=1 go build $(SMALL_GOFLAGS) -trimpath -ldflags="$(LINKNAME_LDFLAGS) $(EMBED_LDFLAGS)" -tags $(call tags,$(TAGS) $(MACOS_ADD_TAGS)) -buildmode=c-shared -o $(BINDIR)/$(LIBNAME)-arm64.dylib ./platform/desktop
++	env GOOS=darwin GOARCH=arm64 CGO_CFLAGS="-mmacosx-version-min=13.0 -O2" CGO_LDFLAGS="-mmacosx-version-min=13.0 -O2 -Wl,-no_warn_duplicate_libraries" CGO_ENABLED=1 go build $(SMALL_GOFLAGS) -trimpath -ldflags="$(LINKNAME_LDFLAGS) $(CODE_VERSION) $(EMBED_LDFLAGS)" -tags $(call tags,$(TAGS) $(MACOS_ADD_TAGS)) -buildmode=c-shared -o $(BINDIR)/$(LIBNAME)-arm64.dylib ./platform/desktop
+ 
+ # Packet-tunnel / system-extension bind: the macOS VPN mode, so the same tags as the macOS dylib.
+ .PHONY: macos-tunnel
+@@ -378,7 +378,7 @@ macos-lite: prepare
+ 
+ 
+ prepare: 
+-	go mod tidy
++	go list -mod=readonly -m >/dev/null
+ 
+ # Print a Makefile variable, e.g. `make -s print-CLI_TAGS` (used by CI).
+ print-%:
 diff --git a/cmd/android-root/main.go b/cmd/android-root/main.go
 new file mode 100644
 index 0000000000000000000000000000000000000000..85fbf814adf8abcdeb7413697266feb85fd927b9
@@ -89,6 +148,40 @@ index 0000000000000000000000000000000000000000..85fbf814adf8abcdeb7413697266feb8
 +		os.Exit(1)
 +	}
 +}
+diff --git a/cmd/cmd_sing_run.go b/cmd/cmd_sing_run.go
+index 55b4ac64f25702116f86dcd4ca9ec297dff5ba05..635637bf9fef228936cfe8b380d5de5844205e8a 100644
+--- a/cmd/cmd_sing_run.go
++++ b/cmd/cmd_sing_run.go
+@@ -109,6 +109,29 @@ func readConfig() ([]*OptionsEntry, error) {
+ }
+ 
+ func readConfigAndMerge() (option.Options, error) {
++	options, err := mergedRawConfig()
++	if err != nil {
++		return option.Options{}, err
++	}
++	// The panel's empty Tor preset uses the local Tor SOCKS service. Never
++	// execute a program specified by a profile or silently route directly.
++	for i := range options.Outbounds {
++		out := &options.Outbounds[i]
++		tor, ok := out.Options.(*option.TorOutboundOptions)
++		if !ok || out.Type != C.TypeTor {
++			continue
++		}
++		if tor.ExecutablePath != "" || tor.DataDirectory != "" || len(tor.ExtraArgs) > 0 || len(tor.Options) > 0 || tor.Detour.Tag != "" {
++			return option.Options{}, E.New("Tor requires a local SOCKS service, executable and torrc options are refused")
++		}
++		out.Type = C.TypeSOCKS
++		out.Options = &option.SOCKSOutboundOptions{DialerOptions: tor.DialerOptions, Version: "5", ServerOptions: option.ServerOptions{Server: "127.0.0.1", ServerPort: 9050}}
++		log.Warn("Tor outbound ", out.Tag, " requires a running local Tor SOCKS service at 127.0.0.1:9050")
++	}
++	return options, nil
++}
++
++func mergedRawConfig() (option.Options, error) {
+ 	optionsList, err := readConfig()
+ 	if err != nil {
+ 		return option.Options{}, err
 diff --git a/cmd/cmd_version.go b/cmd/cmd_version.go
 index 3f4a1beb844b9d4a8d41ac487ae31d20fe4c0721..c37d94130c84f4a8cbfbccf29e8d4b029bd0a1d2 100644
 --- a/cmd/cmd_version.go
@@ -140,36 +233,4 @@ index 0000000000000000000000000000000000000000..f88be2052b96664955c5cd6957f9fed5
 +	command.Flags().StringArrayVarP(&configPaths, "config", "c", nil, "set configuration file path")
 +	command.Flags().StringArrayVarP(&configDirectories, "config-directory", "C", nil, "set configuration directory path")
 +	mainCommand.AddCommand(command)
-+}
-diff --git a/cmd/internal/build_root/main.go b/cmd/internal/build_root/main.go
-new file mode 100644
-index 0000000000000000000000000000000000000000..fd308a7b0e0324a6a8df6a48d59dd9167ff3f35d
---- /dev/null
-+++ b/cmd/internal/build_root/main.go
-@@ -0,0 +1,26 @@
-+package main
-+
-+import (
-+	"fmt"
-+	"os"
-+	"os/exec"
-+	"path/filepath"
-+	"runtime"
-+
-+	"github.com/hiddify/hiddify-core/cmd/internal/build_shared"
-+)
-+
-+func main() {
-+	build_shared.FindSDK()
-+	compiler := filepath.Join(os.Getenv("ANDROID_NDK_HOME"), "toolchains", "llvm", "prebuilt", runtime.GOOS+"-x86_64", "bin", "aarch64-linux-android24-clang")
-+	output := filepath.Join("bin", "libhiddify-root.so")
-+	tags := "with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_grpc,with_awg,tfogo_checklinkname0,with_naive_outbound,with_conntrack,with_embedded_tor,with_openvpn,with_openconnect"
-+	command := exec.Command("go", "build", "-trimpath", "-buildmode=pie", "-tags", tags, "-ldflags=-s -w -checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384", "-o", output, "./cmd/android-root")
-+	command.Env = append(os.Environ(), "GOOS=android", "GOARCH=arm64", "CGO_ENABLED=1", "CC="+compiler)
-+	command.Stdout = os.Stdout
-+	command.Stderr = os.Stderr
-+	if err := command.Run(); err != nil {
-+		fmt.Fprintln(os.Stderr, err)
-+		os.Exit(1)
-+	}
 +}
