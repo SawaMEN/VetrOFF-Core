@@ -207,8 +207,8 @@ jobs:
 
   macos-sdk:
     needs: integration
-    name: Experimental Adaptive Connect macOS ARM64 SDK
-    runs-on: macos-26
+    name: Experimental Adaptive Connect macOS universal SDK
+    runs-on: macos-15-intel
     timeout-minutes: 80
     env:
       GOTOOLCHAIN: local
@@ -240,21 +240,21 @@ jobs:
           go install "github.com/sagernet/gomobile/cmd/gomobile@$gomobile_version"
           go install "github.com/sagernet/gomobile/cmd/gobind@$gomobile_version"
           framework="$RUNNER_TEMP/HiddifyCore.xcframework"
-          "$(go env GOPATH)/bin/gomobile" bind -v -target=macos/arm64 -libname=HiddifyCore -tags="$tags,$mac_tags" -trimpath \
+          "$(go env GOPATH)/bin/gomobile" bind -v -target=macos -libname=HiddifyCore -tags="$tags,$mac_tags" -trimpath \
             -ldflags="-s -w -checklinkname=0 -X github.com/hiddify/hiddify-core/v2/hcommon/constants.Version=$version" \
             -macosversion=14.0 -o "$framework" ./platform/libbox ./platform/mobile
           fw=$(find "$framework" -type d -name HiddifyCore.framework)
           test -f "$fw/HiddifyCore"
-          test "$(xcrun lipo -archs "$fw/HiddifyCore")" = arm64
+          xcrun lipo "$fw/HiddifyCore" -verify_arch arm64 x86_64
           grep -F 'MobileAttachAdaptiveConnect' "$fw"/Headers/*.h
           grep -F 'MobileAdaptiveSession' "$fw"/Headers/*.h
           grep -F 'checkConnectivityJSON' "$fw"/Headers/*.h
-          ditto -c -k --keepParent "$framework" "$out/HiddifyCore-macos-arm64.xcframework.zip"
+          ditto -c -k --keepParent "$framework" "$out/HiddifyCore-macos-universal.xcframework.zip"
           cd "$out"
-          shasum -a 256 HiddifyCore-macos-arm64.xcframework.zip prepared-sources.lock overlay-revision > SHA256SUMS
+          shasum -a 256 HiddifyCore-macos-universal.xcframework.zip prepared-sources.lock overlay-revision > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: vetroff-adaptive-macos-arm64-${{ github.sha }}
+          name: vetroff-adaptive-macos-universal-${{ github.sha }}
           path: dist/adaptive-macos/
           if-no-files-found: error
 
@@ -336,7 +336,7 @@ jobs:
   macos-app:
     name: Experimental Adaptive Connect macOS ARM64 app
     needs: macos-sdk
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -355,7 +355,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: vetroff-adaptive-macos-arm64-${{ github.sha }}
+          name: vetroff-adaptive-macos-universal-${{ github.sha }}
           path: adaptive-sdk
       - name: Build the app and PacketTunnel with the experimental SDK
         run: |
@@ -365,16 +365,22 @@ jobs:
           test "$(cat "$sdk/overlay-revision")" = "$GITHUB_SHA"
           cd adaptive-app
           mkdir -p macos/Core
-          ditto -x -k "$sdk/HiddifyCore-macos-arm64.xcframework.zip" macos/Core
-          brew install xcodegen
+          ditto -x -k "$sdk/HiddifyCore-macos-universal.xcframework.zip" macos/Core
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           VETROFF_ADAPTIVE_CORE=1 bash macos/scripts/generate-xcode-project.sh
+          # Run the tests on the host CPU, then build the Apple Silicon app separately.
           xcodebuild -project macos/VetrOFF.xcodeproj -scheme VetrOFF -configuration Debug \
-            -destination 'platform=macOS,arch=arm64' -derivedDataPath "$RUNNER_TEMP/adaptive-build" \
-            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO ENABLE_DEBUG_DYLIB=NO CODE_SIGNING_ALLOWED=NO \
+            -destination 'platform=macOS,arch=x86_64' -derivedDataPath "$RUNNER_TEMP/adaptive-tests" \
+            ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO ENABLE_DEBUG_DYLIB=NO CODE_SIGNING_ALLOWED=NO \
             -only-testing:VetrOFFTests/AdaptiveHistoryProtocolTests test
+          xcodebuild -project macos/VetrOFF.xcodeproj -scheme VetrOFF -configuration Debug \
+            -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/adaptive-build" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO ENABLE_DEBUG_DYLIB=NO CODE_SIGNING_ALLOWED=NO \
+            build
           app="$RUNNER_TEMP/adaptive-build/Build/Products/Debug/VetrOFF.app"
           extension="$app/Contents/PlugIns/PacketTunnel.appex/Contents/MacOS/PacketTunnel"
           test -x "$app/Contents/MacOS/VetrOFF"
+          test "$(xcrun lipo -archs "$app/Contents/MacOS/VetrOFF")" = arm64
           test "$(xcrun lipo -archs "$extension")" = arm64
           xcrun nm -g "$extension" > "$RUNNER_TEMP/adaptive-symbols"
           grep -E ' [Tt] _MobileAttachAdaptiveConnect$' "$RUNNER_TEMP/adaptive-symbols"

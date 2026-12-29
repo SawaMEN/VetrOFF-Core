@@ -7,7 +7,33 @@ version=$(< "$ROOT/VERSION")
 mkdir -p "$DIST"
 cd "$WORK"
 export PATH="$(go env GOPATH)/bin:$PATH"
-code_version="-X github.com/hiddify/hiddify-core/v2/hcommon/constants.Version=$version"
+code_version="$(core_version_flags "$version")"
+verify_apple_package() {
+  test -s "$1/Package.swift"
+  python3 - "$1" "$target" <<'PYTHON'
+import pathlib, plistlib, sys
+
+root, platform = pathlib.Path(sys.argv[1]), sys.argv[2]
+framework, = root.glob("*.xcframework")
+with (framework / "Info.plist").open("rb") as f:
+    libraries = plistlib.load(f)["AvailableLibraries"]
+actual = {}
+for lib in libraries:
+    binary = framework / lib["LibraryIdentifier"] / lib["LibraryPath"]
+    if not binary.is_file() or not binary.stat().st_size:
+        sys.exit(f"Missing library: {binary}")
+    key = lib["SupportedPlatform"], lib.get("SupportedPlatformVariant", "")
+    actual.setdefault(key, set()).update(lib["SupportedArchitectures"])
+both = {"arm64", "x86_64"}
+expected = {("macos", ""): both} if platform == "macos" else {
+    ("ios", ""): {"arm64"}, ("ios", "simulator"): both,
+}
+if actual != expected:
+    sys.exit(f"Unexpected {platform} slices: {actual}, expected {expected}")
+print(framework, actual)
+PYTHON
+}
+
 case "$target" in
   android-arm64)
     make NAIVE=1 CODE_VERSION="$code_version" android
@@ -24,14 +50,13 @@ case "$target" in
     ;;
   ios)
     make NAIVE=1 CODE_VERSION="$code_version" ios
-    test -s bin/HiddifyCore/Package.swift
-    test -n "$(find bin/HiddifyCore -type d -name '*.xcframework' -print -quit)"
+    verify_apple_package bin/HiddifyCore
     ;;
   macos)
     make NAIVE=1 CODE_VERSION="$code_version" macos
     test -s bin/hiddify-core.dylib
-    test -s bin/HiddifyTunnelCore/Package.swift
-    test -n "$(find bin/HiddifyTunnelCore -type d -name '*.xcframework' -print -quit)"
+    xcrun lipo bin/hiddify-core.dylib -verify_arch x86_64 arm64
+    verify_apple_package bin/HiddifyTunnelCore
     ;;
   linux-amd64|linux-arm64)
     arch=${target#linux-}

@@ -32,9 +32,14 @@ if [[ "$GOOS" == windows ]]; then
   strip=-w
 fi
 name="vetroff-core-$GOOS-$GOARCH$extension"
-ldflags="$strip -checklinkname=0 -X github.com/hiddify/hiddify-core/v2/hcommon/constants.Version=$version"
+ldflags="$strip -checklinkname=0 $(core_version_flags "$version")"
 echo "Building $name with tags: $tags (CGO_ENABLED=$CGO_ENABLED)"
 go build -mod=readonly -trimpath -buildvcs=false -tags "$tags" -ldflags "$ldflags" -o "$DIST/$name" ./cmd/main
+if [[ "$GOOS" == darwin && "$(uname -s)" == Darwin ]]; then
+  arch=$GOARCH
+  [[ "$arch" != amd64 ]] || arch=x86_64
+  xcrun lipo "$DIST/$name" -verify_arch "$arch"
+fi
 (cd "$DIST" && checksum_sha256 "$name" > "$name.sha256")
 cronet_revision=disabled
 if [[ "$VETROFF_NAIVE" == 1 ]]; then
@@ -80,4 +85,6 @@ if [[ "$GOOS/$GOARCH" == linux/amd64 && "$(uname -sm)" == 'Linux x86_64' ]]; the
   fi
   "$DIST/$name" version | tee "$DIST/$name.version.txt"
   grep -Fx "VetrOFF-Core $version" "$DIST/$name.version.txt"
+  grep -Fx "Hiddify sing-box v5 ${SING_SHA:0:12}" "$DIST/$name.version.txt"
+  test "$("$DIST/$name" version -n)" = "$version"
 fi

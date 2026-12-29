@@ -88,6 +88,10 @@ assert_source_tree() {
   fi
 }
 
+core_version_flags() {
+  printf '%s\n' "-X github.com/hiddify/hiddify-core/v2/hcommon/constants.Version=$1 -X github.com/hiddify/hiddify-core/cmd.singBoxRevision=${SING_SHA:0:12}"
+}
+
 cli_tags() {
   local tags
   tags="$(make -s print-CLI_TAGS NAIVE="${VETROFF_NAIVE:-0}")"

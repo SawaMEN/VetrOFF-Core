@@ -206,10 +206,11 @@ if [[ "$build" == true ]]; then
   name="vetroff-core-anti-dpi-linux-amd64"
   export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
   go build -mod=readonly -trimpath -buildvcs=false -tags "$tags" \
-    -ldflags "-s -w -checklinkname=0 -X github.com/hiddify/hiddify-core/v2/hcommon/constants.Version=$candidate_version" \
+    -ldflags "-s -w -checklinkname=0 $(core_version_flags "$candidate_version")" \
     -o "$out/$name" ./cmd/main
   "$out/$name" version > "$out/$name.version.txt"
   grep -F "$candidate_version" "$out/$name.version.txt"
+  test "$("$out/$name" version -n)" = "$candidate_version"
   "$out/$name" srun --help > "$out/$name.help.txt"
   for flag in anti-dpi-policy anti-dpi-selector anti-dpi-probe-url anti-dpi-interval anti-dpi-pool anti-dpi-mux anti-dpi-history anti-dpi-diagnostic anti-dpi-diagnostic-fingerprint anti-dpi-diagnostic-ip; do
     grep -Eq -- "--$flag([[:space:]]|$)" "$out/$name.help.txt"
