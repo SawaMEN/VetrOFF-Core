@@ -69,4 +69,4 @@ cp "$ROOT/.build/prepared-sources.lock" bin/VETROFF-SOURCES.lock
 cp "$ROOT/.build/nested-sources.lock" bin/VETROFF-NESTED-SOURCES.lock
 archive="native-$target.tar.gz"
 tar -C bin -czf "$DIST/$archive" .
-(cd "$DIST" && sha256sum "$archive" > "$archive.sha256")
+(cd "$DIST" && checksum_sha256 "$archive" > "$archive.sha256")

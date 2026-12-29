@@ -1,0 +1,65 @@
+package libbox
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	engine "github.com/sagernet/sing-box/experimental/libbox"
+)
+
+type testPlatform struct {
+	PlatformInterface
+	options TunOptions
+}
+
+func (p *testPlatform) OpenTun(options TunOptions) (int32, error) {
+	p.options = options
+	return 12, nil
+}
+func (p *testPlatform) GetInterfaces() (NetworkInterfaceIterator, error) {
+	return newIterator([]*NetworkInterface{{Name: "wlan0", Index: 7, Addresses: newIterator([]string{"10.0.0.1/24"}), DNSServer: newIterator([]string{"10.0.0.2"})}}), nil
+}
+func TestNativePlatform(t *testing.T) {
+	if Wrap(nil) != nil {
+		t.Fatal("front core received a platform")
+	}
+	p := new(testPlatform)
+	a := Wrap(p)
+	fd, err := a.OpenTun(engine.TunOptions{MTU: 1400, StrictRoute: true, Inet4Address: []engine.RoutePrefix{{Address: "10.1.0.1", Prefix: 24, Mask: "255.255.255.0"}}, DNSServerAddress: []string{"10.1.0.2"}})
+	if err != nil || fd != 12 || !p.options.GetStrictRoute() || p.options.GetMTU() != 1400 || p.options.GetInet4Address().Next().String() != "10.1.0.1/24" {
+		t.Fatal("changed tunnel options")
+	}
+	dns, err := p.options.GetDNSServerAddress()
+	if err != nil || dns.Next() != "10.1.0.2" || dns.HasNext() {
+		t.Fatal("lost tunnel DNS")
+	}
+	list, err := a.GetInterfaces()
+	if err != nil || len(list) != 1 || list[0].Index != 7 || !slices.Equal(list[0].Addresses, []string{"10.0.0.1/24"}) || !slices.Equal(list[0].DNSServer, []string{"10.0.0.2"}) {
+		t.Fatal("changed network information")
+	}
+}
+
+type testDNS struct{ answer []byte }
+
+func (d testDNS) Raw() bool { return true }
+func (d testDNS) Lookup(c *ExchangeContext, network, domain string) error {
+	c.Success("192.0.2.1\n2001:db8::1\n")
+	return nil
+}
+func (d testDNS) Exchange(c *ExchangeContext, msg []byte) error {
+	c.RawSuccess(d.answer)
+	d.answer[0] = 0
+	return nil
+}
+func TestNativeDNS(t *testing.T) {
+	d := dnsAdapter{testDNS{[]byte{10, 11}}}
+	a, err := d.Lookup(context.Background(), "ip", "example.test")
+	if err != nil || !slices.Equal(a.Addresses, []string{"192.0.2.1", "2001:db8::1"}) {
+		t.Fatal("lost DNS addresses")
+	}
+	r, err := d.Exchange(context.Background(), nil)
+	if err != nil || !slices.Equal(r.Message, []byte{10, 11}) {
+		t.Fatal("retained a borrowed DNS response")
+	}
+}

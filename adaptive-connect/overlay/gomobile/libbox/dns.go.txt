@@ -1,0 +1,51 @@
+package libbox
+
+import (
+	"context"
+	"strings"
+
+	engine "github.com/sagernet/sing-box/experimental/libbox"
+)
+
+type LocalDNSTransport interface {
+	Raw() bool
+	Lookup(ctx *ExchangeContext, network, domain string) error
+	Exchange(ctx *ExchangeContext, message []byte) error
+}
+type Func interface{ Invoke() error }
+type ExchangeContext struct {
+	ctx          context.Context
+	addresses    []string
+	message      []byte
+	rcode, errno int32
+}
+
+func (c *ExchangeContext) OnCancel(callback Func) {
+	if callback != nil {
+		context.AfterFunc(c.ctx, func() { _ = callback.Invoke() })
+	}
+}
+func (c *ExchangeContext) Success(result string)    { c.addresses = strings.Fields(result) }
+func (c *ExchangeContext) RawSuccess(result []byte) { c.message = append([]byte(nil), result...) }
+func (c *ExchangeContext) ErrorCode(code int32)     { c.rcode = code }
+func (c *ExchangeContext) ErrnoCode(code int32)     { c.errno = code }
+
+type dnsAdapter struct{ LocalDNSTransport }
+
+func (a *adapter) LocalDNSTransport() engine.LocalDNSTransport {
+	t := a.PlatformInterface.LocalDNSTransport()
+	if t == nil {
+		return nil
+	}
+	return dnsAdapter{t}
+}
+func (d dnsAdapter) Lookup(ctx context.Context, network, domain string) (engine.LocalDNSLookupResult, error) {
+	c := &ExchangeContext{ctx: ctx}
+	err := d.LocalDNSTransport.Lookup(c, network, domain)
+	return engine.LocalDNSLookupResult{Addresses: c.addresses, Rcode: c.rcode, Errno: c.errno}, err
+}
+func (d dnsAdapter) Exchange(ctx context.Context, message []byte) (engine.LocalDNSExchangeResult, error) {
+	c := &ExchangeContext{ctx: ctx}
+	err := d.LocalDNSTransport.Exchange(c, message)
+	return engine.LocalDNSExchangeResult{Message: c.message, Rcode: c.rcode, Errno: c.errno}, err
+}

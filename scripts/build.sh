@@ -35,7 +35,7 @@ name="vetroff-core-$GOOS-$GOARCH$extension"
 ldflags="$strip -checklinkname=0 -X github.com/hiddify/hiddify-core/v2/hcommon/constants.Version=$version"
 echo "Building $name with tags: $tags (CGO_ENABLED=$CGO_ENABLED)"
 go build -mod=readonly -trimpath -buildvcs=false -tags "$tags" -ldflags "$ldflags" -o "$DIST/$name" ./cmd/main
-(cd "$DIST" && sha256sum "$name" > "$name.sha256")
+(cd "$DIST" && checksum_sha256 "$name" > "$name.sha256")
 cronet_revision=disabled
 if [[ "$VETROFF_NAIVE" == 1 ]]; then
   cronet_revision=$(tr -d '\r\n' < hiddify-sing-box/.github/CRONET_GO_VERSION)
@@ -53,9 +53,9 @@ if [[ "$VETROFF_NAIVE" == 1 ]]; then
     test -s "$checkout/lib/${GOOS}_${GOARCH}/$library"
     mkdir -p "$DIST/$name.bundle"
     cp "$DIST/$name" "$checkout/lib/${GOOS}_${GOARCH}/$library" "$DIST/$name.bundle/"
-    (cd "$DIST/$name.bundle" && sha256sum "$name" "$library" > SHA256SUMS)
+    (cd "$DIST/$name.bundle" && checksum_sha256 "$name" "$library" > SHA256SUMS)
     tar -C "$DIST/$name.bundle" -czf "$DIST/$name.tar.gz" "$name" "$library" SHA256SUMS
-    (cd "$DIST" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+    (cd "$DIST" && checksum_sha256 "$name.tar.gz" > "$name.tar.gz.sha256")
   fi
 fi
 cat > "$DIST/$name.sources.txt" <<PROVENANCE

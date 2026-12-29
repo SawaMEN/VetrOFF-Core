@@ -60,12 +60,12 @@ func prepareAdaptiveMux(outbounds []option.Outbound,tag string,enabled,prefer bo
 	s,ok:=byTag[tag]
 	if !ok||s.Type!="selector" {return nil,errors.New("adaptive MUX selector not found")}
 	opts,ok:=s.Options.(*option.SelectorOutboundOptions)
-	if !ok||opts==nil||opts.Balancer!=nil||len(opts.Outbounds)!=2||opts.Outbounds[0]==opts.Outbounds[1] {
+	if !ok||opts==nil||opts.Balancer!=nil||len(opts.Outbounds)!=2||opts.Outbounds[0].Tag==opts.Outbounds[1].Tag||len(opts.Outbounds[0].Parameters)!=0||len(opts.Outbounds[1].Parameters)!=0 {
 		return nil,errors.New("adaptive MUX requires exactly two distinct plain selector members")
 	}
-	a,ok:=byTag[opts.Outbounds[0]]
+	a,ok:=byTag[opts.Outbounds[0].Tag]
 	if !ok {return nil,errors.New("missing MUX member")}
-	b,ok:=byTag[opts.Outbounds[1]]
+	b,ok:=byTag[opts.Outbounds[1].Tag]
 	if !ok||a.Type!=b.Type {return nil,errors.New("different MUX member protocol")}
 	av,am,err:=muxOptions(a)
 	if err!=nil {return nil,err}

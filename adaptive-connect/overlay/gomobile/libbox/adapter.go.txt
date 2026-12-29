@@ -1,0 +1,173 @@
+// Package libbox keeps the gomobile contract of the two pinned Adaptive
+// Connect clients. All traffic and lifecycle operations use the current engine.
+package libbox
+
+import (
+	"errors"
+	"sync"
+
+	engine "github.com/sagernet/sing-box/experimental/libbox"
+)
+
+func RedirectStderr(path string) error { return engine.RedirectStderr(path) }
+func SetMemoryLimit(enabled bool)      { engine.SetMemoryLimit(enabled) }
+func FormatBytes(length int64) string  { return engine.FormatBytes(length) }
+
+type adapter struct {
+	PlatformInterface
+	mu        sync.Mutex
+	neighbors *neighborListener
+}
+
+func Wrap(platform PlatformInterface) engine.PlatformInterface {
+	if platform == nil {
+		return nil
+	}
+	return &adapter{PlatformInterface: platform}
+}
+func (a *adapter) UnderAppStore() bool { return false }
+func (a *adapter) OpenTun(options engine.TunOptions) (int32, error) {
+	return a.PlatformInterface.OpenTun(&tunOptions{options})
+}
+func (a *adapter) FindConnectionOwner(proto int32, src string, sp int32, dst string, dp int32) (engine.ConnectionOwner, error) {
+	o, err := a.PlatformInterface.FindConnectionOwner(proto, src, sp, dst, dp)
+	if err != nil || o == nil {
+		return engine.ConnectionOwner{}, err
+	}
+	return engine.ConnectionOwner{UserId: o.UserId, UserName: o.UserName, ProcessPath: o.ProcessPath, ProcessPaths: o.processPaths, AndroidPackageNames: o.androidPackageNames}, nil
+}
+func (a *adapter) StartDefaultInterfaceMonitor(l engine.InterfaceUpdateListener) error {
+	return a.PlatformInterface.StartDefaultInterfaceMonitor(l)
+}
+func (a *adapter) CloseDefaultInterfaceMonitor(l engine.InterfaceUpdateListener) error {
+	return a.PlatformInterface.CloseDefaultInterfaceMonitor(l)
+}
+func (a *adapter) GetInterfaces() ([]engine.NetworkInterface, error) {
+	it, err := a.PlatformInterface.GetInterfaces()
+	if err != nil {
+		return nil, err
+	}
+	var values []engine.NetworkInterface
+	for it != nil && it.HasNext() {
+		i := it.Next()
+		if i == nil {
+			return nil, errors.New("nil network interface")
+		}
+		values = append(values, engine.NetworkInterface{Index: i.Index, MTU: i.MTU, Name: i.Name, Flags: i.Flags, Type: i.Type, Metered: i.Metered,
+			Addresses: iteratorToArray[string](i.Addresses), DNSServer: iteratorToArray[string](i.DNSServer),
+			DNSSearchDomain: iteratorToArray[string](i.DNSSearchDomain), Gateway: iteratorToArray[string](i.Gateway)})
+	}
+	return values, nil
+}
+func (a *adapter) ReadWIFIState() engine.WIFIState {
+	if w := a.PlatformInterface.ReadWIFIState(); w != nil {
+		return engine.WIFIState(*w)
+	}
+	return engine.WIFIState{}
+}
+func (a *adapter) SystemCertificates() []string {
+	return iteratorToArray[string](a.PlatformInterface.SystemCertificates())
+}
+func (a *adapter) SendNotification(n engine.Notification) error {
+	return a.PlatformInterface.SendNotification((*Notification)(&n))
+}
+
+type neighborListener struct{ target engine.NeighborUpdateListener }
+
+func (l *neighborListener) UpdateNeighborTable(entries NeighborEntryIterator) {
+	var result []engine.NeighborEntry
+	for entries != nil && entries.HasNext() {
+		if item := entries.Next(); item != nil {
+			result = append(result, engine.NeighborEntry(*item))
+		}
+	}
+	l.target.UpdateNeighborTable(result)
+}
+func (a *adapter) StartNeighborMonitor(l engine.NeighborUpdateListener) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.neighbors != nil {
+		return errors.New("neighbor monitor already started")
+	}
+	wrapped := &neighborListener{l}
+	if err := a.PlatformInterface.StartNeighborMonitor(wrapped); err != nil {
+		return err
+	}
+	a.neighbors = wrapped
+	return nil
+}
+func (a *adapter) CloseNeighborMonitor(_ engine.NeighborUpdateListener) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.neighbors == nil {
+		return nil
+	}
+	err := a.PlatformInterface.CloseNeighborMonitor(a.neighbors)
+	if err == nil {
+		a.neighbors = nil
+	}
+	return err
+}
+
+type neighborSink struct{ callback NeighborUpdateListener }
+
+func (s neighborSink) UpdateNeighborTable(entries []engine.NeighborEntry) {
+	values := make([]*NeighborEntry, len(entries))
+	for i := range entries {
+		values[i] = (*NeighborEntry)(&entries[i])
+	}
+	s.callback.UpdateNeighborTable(newIterator(values))
+}
+
+type NeighborSubscription struct {
+	once sync.Once
+	sub  *engine.NeighborSubscription
+}
+
+func (s *NeighborSubscription) Close() { s.once.Do(s.sub.Close) }
+func SubscribeNeighborTable(l NeighborUpdateListener) (*NeighborSubscription, error) {
+	if l == nil {
+		return nil, errors.New("missing neighbor listener")
+	}
+	sub, err := engine.SubscribeNeighborTable(neighborSink{l})
+	if err != nil {
+		return nil, err
+	}
+	return &NeighborSubscription{sub: sub}, nil
+}
+
+// Neither pinned client implements shell access or the old redirect protocol.
+// Keep these capabilities disabled instead of adapting incompatible descriptors.
+func (a *adapter) UsePlatformShell() bool { return false }
+func (a *adapter) OpenShellSession(engine.PlatformUser, string, []string, string, int32, int32) (engine.ShellSession, error) {
+	return nil, errors.New("shell unavailable in this client")
+}
+func (a *adapter) LookupUser(name string) (engine.PlatformUser, error) {
+	u, err := a.PlatformInterface.LookupUser(name)
+	if err != nil || u == nil {
+		return engine.PlatformUser{}, err
+	}
+	return engine.PlatformUser{Username: u.Username, Uid: u.Uid, Gid: u.Gid, HomeDir: u.HomeDir, Shell: u.Shell, Groups: u.groups}, nil
+}
+func unbox(v *StringBox, err error) (string, error) {
+	if err != nil {
+		return "", err
+	}
+	if v == nil {
+		return "", errors.New("missing platform string")
+	}
+	return v.Value, nil
+}
+func (a *adapter) LookupSFTPServer() (string, error) {
+	return unbox(a.PlatformInterface.LookupSFTPServer())
+}
+func (a *adapter) ReadSystemSSHHostKey() (string, error) {
+	return unbox(a.PlatformInterface.ReadSystemSSHHostKey())
+}
+func (a *adapter) CreateBridge(o engine.BridgeOptions) (engine.BridgeSession, error) {
+	return a.PlatformInterface.CreateBridge((*BridgeOptions)(&o))
+}
+func (a *adapter) UsePlatformAutoRedirect() bool { return false }
+func (a *adapter) CreateAutoRedirect([]byte, engine.AutoRedirectHandler) (engine.AutoRedirectSession, error) {
+	return nil, errors.New("automatic redirection unavailable in this client")
+}

@@ -11,7 +11,7 @@ func muxCLIOptions() []option.Outbound {
 	b:=*a
 	b.Multiplex=&option.OutboundMultiplexOptions{Enabled:true,Protocol:"yamux"}
 	return []option.Outbound{
-		{Type:"selector",Tag:"s",Options:&option.SelectorOutboundOptions{Outbounds:[]string{"a","b"}}},
+		{Type:"selector",Tag:"s",Options:&option.SelectorOutboundOptions{Outbounds:[]option.OutboundReference{{Tag:"a"},{Tag:"b"}}}},
 		{Type:"vless",Tag:"a",Options:a},
 		{Type:"vless",Tag:"b",Options:&b},
 	}
@@ -35,4 +35,15 @@ func TestAntiDPICLIMuxPair(t *testing.T) {
 	}
 	if p,err:=prepareAdaptiveMux(nil,"",false,false);p!=nil||err!=nil {t.Fatal(err)}
 	if _,err:=prepareAdaptiveMux(nil,"",false,true);err==nil {t.Fatal("preference without opt-in")}
+}
+
+func TestAntiDPICLIMuxRequiresPlainReferences(t *testing.T) {
+    for _, index := range []int{0,1} {
+        outbounds := muxCLIOptions()
+        refs := outbounds[0].Options.(*option.SelectorOutboundOptions).Outbounds
+        refs[index].Parameters = []byte(`{"detour":"other"}`)
+        if _, err := prepareAdaptiveMux(outbounds,"s",true,false);err==nil {
+            t.Fatal("accepted member with overriding parameters")
+        }
+    }
 }

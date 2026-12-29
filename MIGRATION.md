@@ -31,6 +31,10 @@ verifies the effective source trees and records each nested dependency.
   and HiddifyTunnelCore containing XCFrameworks. Clients built against the old
   gomobile API need updated bindings. OpenWrt IPK and APK files are router
   packages.
+- The separate Adaptive Connect workflow builds the two pinned experimental
+  clients with a gomobile bridge in a disposable copy of the same core. It
+  translates platform callbacks, TUN options and DNS responses. This bridge
+  is excluded from all stable SDKs.
 - Monitoring accepts both `ipinfo_url` and the previous `ip_info_url` field.
   New configurations use `ipinfo_url`. Reverse VLESS retains addressed UDP
   datagrams with an empty payload.

@@ -1,0 +1,9 @@
+package hcore
+
+import "context"
+
+// A packet tunnel receives its configuration from the host at each start.
+// Mark it as private so the engine suppresses plaintext snapshots and logs.
+func StartServiceWithoutConfigPersistence(ctx context.Context, in *StartRequest) (*CoreInfoResponse, error) {
+	return StartService(withProtectedSource(ctx), in)
+}

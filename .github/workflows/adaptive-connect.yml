@@ -23,6 +23,11 @@ on:
       - 'scripts/test_adaptive_device_evidence.py'
       - 'adaptive-connect/overlay/**'
       - '.github/workflows/adaptive-connect.yml'
+  pull_request:
+    paths:
+      - 'adaptive-connect/overlay/**'
+      - 'scripts/test-anti-dpi-overlay.sh'
+      - '.github/workflows/adaptive-connect.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -169,8 +174,20 @@ jobs:
           cp .build/prepared-sources.lock "$out/"
           printf '%s\n' "$GITHUB_SHA" > "$out/overlay-revision"
           cd .build/adaptive-native
-          make android-arm64 CODE_VERSION="-X github.com/hiddify/hiddify-core/v2/hcommon/constants.Version=$version"
-          go run -mod=readonly ./cmd/internal/build_root
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          gomobile_version=$(go list -m -f '{{.Version}}' github.com/sagernet/gomobile)
+          go install "github.com/sagernet/gomobile/cmd/gomobile@$gomobile_version"
+          go install "github.com/sagernet/gomobile/cmd/gobind@$gomobile_version"
+          mkdir -p bin
+          tags=$(make -s print-TAGS NAIVE=1)
+          flags="-s -w -checklinkname=0 -X github.com/hiddify/hiddify-core/v2/hcommon/constants.Version=$version"
+          CGO_LDFLAGS="-O2 -Wl,-z,max-page-size=16384" gomobile bind -target=android/arm64 -androidapi=24 \
+            -javapkg=com.hiddify.core -libname=hiddify-core -tags="$tags" -trimpath -ldflags="$flags" \
+            -o bin/hiddify-core.aar ./platform/libbox ./platform/mobile
+          compiler="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="$compiler" go build -mod=readonly -trimpath \
+            -buildmode=pie -tags "$tags" -ldflags "$flags -extldflags=-Wl,-z,max-page-size=16384" \
+            -o bin/libhiddify-root.so ./cmd/android-root
           cp bin/hiddify-core.aar bin/libhiddify-root.so "$out/"
           unzip -p "$out/hiddify-core.aar" classes.jar > "$RUNNER_TEMP/adaptive-classes.jar"
           javap -classpath "$RUNNER_TEMP/adaptive-classes.jar" com.hiddify.core.mobile.Mobile > "$RUNNER_TEMP/adaptive-mobile-api"
@@ -218,11 +235,14 @@ jobs:
           tags=$(make -s print-TAGS)
           mac_tags=$(make -s print-MACOS_ADD_TAGS)
           test -n "$tags" && test -n "$mac_tags"
-          make lib_install
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          gomobile_version=$(go list -m -f '{{.Version}}' github.com/sagernet/gomobile)
+          go install "github.com/sagernet/gomobile/cmd/gomobile@$gomobile_version"
+          go install "github.com/sagernet/gomobile/cmd/gobind@$gomobile_version"
           framework="$RUNNER_TEMP/HiddifyCore.xcframework"
           "$(go env GOPATH)/bin/gomobile" bind -v -target=macos/arm64 -libname=HiddifyCore -tags="$tags,$mac_tags" -trimpath \
             -ldflags="-s -w -checklinkname=0 -X github.com/hiddify/hiddify-core/v2/hcommon/constants.Version=$version" \
-            -macosversion=14.0 -o "$framework" github.com/sagernet/sing-box/experimental/libbox ./platform/mobile
+            -macosversion=14.0 -o "$framework" ./platform/libbox ./platform/mobile
           fw=$(find "$framework" -type d -name HiddifyCore.framework)
           test -f "$fw/HiddifyCore"
           test "$(xcrun lipo -archs "$fw/HiddifyCore")" = arm64

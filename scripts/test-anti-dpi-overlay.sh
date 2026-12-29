@@ -51,6 +51,15 @@ cp "$ROOT/adaptive-connect/overlay/selector_lifecycle.go.txt" "$sing/protocol/gr
 cp "$ROOT/adaptive-connect/overlay/selector_lifecycle_test.go.txt" "$sing/protocol/group/adaptive_lifecycle_test.go"
 cp "$ROOT/adaptive-connect/overlay/cli_adaptive.go.txt" "$tmp/core/cmd/adaptive_cli.go"
 cp "$ROOT/adaptive-connect/overlay/hcore_adaptive.go.txt" "$tmp/core/v2/hcore/native_adaptive.go"
+# Only the pinned experimental apps consume the historical gomobile interface.
+# The stable SDK and platform/ffi are built without this bridge.
+bridge="$ROOT/adaptive-connect/overlay/gomobile"
+mkdir -p "$tmp/core/platform/mobile" "$tmp/core/platform/libbox"
+for file in "$bridge"/{mobile,libbox}/*.go.txt; do
+  relative=${file#"$bridge/"}
+  cp "$file" "$tmp/core/platform/${relative%.txt}"
+done
+cp "$bridge/ephemeral.go.txt" "$tmp/core/v2/hcore/adaptive_protect.go"
 cp "$ROOT/adaptive-connect/overlay/mobile_adaptive.go.txt" "$tmp/core/platform/mobile/adaptive.go"
 cp "$ROOT/adaptive-connect/overlay/cli_adaptive_test.go.txt" "$tmp/core/cmd/adaptive_cli_test.go"
 cp "$ROOT/adaptive-connect/overlay/selector_pool.go.txt" "$sing/protocol/group/adaptive_pool.go"
@@ -122,14 +131,14 @@ replace_once('func create() (*box.Box, context.CancelFunc, error) {', '''func cr
     if err != nil {
         return nil, nil, err
     }''')
-replace_once('ctx, cancel := context.WithCancel(globalCtx)', '''muxPair, err := prepareAdaptiveMux(options.Outbounds, adaptiveSelectorTag, adaptiveMux, adaptiveMuxPrefer)
+replace_once('ctx, cancel := context.WithCancel(service.ExtendContext(globalCtx))', '''muxPair, err := prepareAdaptiveMux(options.Outbounds, adaptiveSelectorTag, adaptiveMux, adaptiveMuxPrefer)
     if err != nil {
         return nil, nil, err
     }
     if muxPair != nil && !adaptiveEnabled {
         return nil, nil, E.New("adaptive MUX requires enabled local policy")
     }
-    ctx, cancel := context.WithCancel(globalCtx)''')
+    ctx, cancel := context.WithCancel(service.ExtendContext(globalCtx))''')
 replace_once('return instance, cancel, nil', '''if err := startAdaptiveCLI(ctx, instance, adaptivePolicy, adaptiveEnabled, muxPair); err != nil {
         cancel()
         _ = instance.Close()
@@ -156,6 +165,8 @@ gofmt -w protocol/group/selector.go protocol/group/urltest.go protocol/group/ada
 gofmt -w route/route.go
 cd "$tmp/core"
 gofmt -w cmd/adaptive_cli*.go cmd/adaptive_mux*.go cmd/adaptive_diagnostic*.go cmd/cmd_sing_run.go v2/hcore/native_adaptive.go platform/mobile/adaptive.go
+go mod edit -require github.com/sagernet/gomobile@v0.1.13
+go mod download github.com/sagernet/gomobile
 if [[ "$prepare_native" == true ]]; then
   cd "$ROOT"
   mv "$tmp/core" "$native"
@@ -165,7 +176,7 @@ fi
 
 export CGO_ENABLED=0
 selector_results="$tmp/selector-tests.log"
-(cd "$sing" && go test -mod=mod -count=1 -v -ldflags '-checklinkname=0' ./common/adaptiveconnect ./protocol/group -run 'TestAntiDPI|TestController') | tee "$selector_results"
+go test -mod=readonly -count=1 -v -ldflags '-checklinkname=0' github.com/sagernet/sing-box/common/adaptiveconnect github.com/sagernet/sing-box/protocol/group -run 'TestAntiDPI|TestController' | tee "$selector_results"
 for test_name in TestAntiDPIHistoryActualWorker TestAntiDPIHistoryDisabled \
   TestAntiDPILifecycleCancelsOldNetworkBatch TestAntiDPIPoolRealDialAndClose \
   TestAntiDPIPoolDialFailureAndNetworkReset TestAntiDPILiveMuxSelection; do
@@ -173,8 +184,8 @@ for test_name in TestAntiDPIHistoryActualWorker TestAntiDPIHistoryDisabled \
 done
 need make
 tags=$(cli_tags)
-go test -mod=mod -count=1 -tags "$tags" -ldflags '-checklinkname=0' ./cmd -run 'TestAntiDPICLI'
-go build -mod=mod -tags "$tags" ./platform/mobile
+go test -mod=readonly -count=1 -tags "$tags" -ldflags '-checklinkname=0' ./cmd -run 'TestAntiDPICLI'
+go test -mod=readonly -count=1 -tags "$tags" -ldflags '-s -w -checklinkname=0' ./platform/libbox ./platform/mobile
 
 # Build only after the same disposable overlay passes integration tests.
 # Never invoke the stable release builder or write into its output directory.
@@ -190,7 +201,7 @@ if [[ "$build" == true ]]; then
   mkdir -p "$out"
   name="vetroff-core-anti-dpi-linux-amd64"
   export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
-  go build -mod=mod -trimpath -buildvcs=false -tags "$tags" \
+  go build -mod=readonly -trimpath -buildvcs=false -tags "$tags" \
     -ldflags "-s -w -checklinkname=0 -X github.com/hiddify/hiddify-core/v2/hcommon/constants.Version=$candidate_version" \
     -o "$out/$name" ./cmd/main
   "$out/$name" version > "$out/$name.version.txt"

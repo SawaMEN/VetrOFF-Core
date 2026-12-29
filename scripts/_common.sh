@@ -3,6 +3,15 @@ set -Eeuo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$ROOT/.build/hiddify-core"
 DIST="$ROOT/dist"
+# macOS ships shasum. Avoid waiting for a full Homebrew update on every build.
+checksum_sha256() {
+  if command -v sha256sum >/dev/null; then
+    sha256sum "$@"
+  else
+    shasum -a 256 "$@"
+  fi
+}
+
 submodule_commit() {
   local mode kind sha path
   read -r mode kind sha path < <(git -C "$ROOT" ls-tree HEAD -- "$1")
