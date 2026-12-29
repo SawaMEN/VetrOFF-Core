@@ -126,7 +126,9 @@ replace_once('if testResult.err != nil {\n\t\t\t\t\tif b.ctx.Err() != nil {', ''
 p.write_text(s)
 p = pathlib.Path(sys.argv[3])
 s = p.read_text()
-replace_once('func create() (*box.Box, context.CancelFunc, error) {', '''func create() (*box.Box, context.CancelFunc, error) {
+# serve starts in a goroutine and handles termination during startup. The
+# selector is populated by Box.Start, so attach inside the same startup path.
+replace_once('func create() (*box.Box, context.CancelFunc, error) {', '''func create() (*adaptiveInstance, context.CancelFunc, error) {
     adaptivePolicy, adaptiveEnabled, err := readAdaptiveCLI(adaptivePolicyPath, adaptiveSelectorTag, adaptiveProbeURL, adaptiveInterval)
     if err != nil {
         return nil, nil, err
@@ -139,12 +141,14 @@ replace_once('ctx, cancel := context.WithCancel(service.ExtendContext(globalCtx)
         return nil, nil, E.New("adaptive MUX requires enabled local policy")
     }
     ctx, cancel := context.WithCancel(service.ExtendContext(globalCtx))''')
-replace_once('return instance, cancel, nil', '''if err := startAdaptiveCLI(ctx, instance, adaptivePolicy, adaptiveEnabled, muxPair); err != nil {
-        cancel()
-        _ = instance.Close()
-        return nil, nil, E.Cause(err, "start Anti-DPI")
-    }
-    return instance, cancel, nil''')
+replace_once('return instance, cancel, nil', '''return &adaptiveInstance{
+        Box: instance,
+        cancel: cancel,
+        attach: func() error {
+            return startAdaptiveCLI(ctx, instance, adaptivePolicy, adaptiveEnabled, muxPair)
+        },
+    }, cancel, nil''')
+replace_once('func serve(instance *box.Box,', 'func serve(instance *adaptiveInstance,')
 p.write_text(s)
 p = pathlib.Path(sys.argv[4])
 s = p.read_text()

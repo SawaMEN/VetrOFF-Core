@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -58,6 +59,26 @@ func readAdaptiveCLI(path,tag,endpoint string,interval time.Duration)(ac.Config,
 		return ac.Config{},false,errors.New("Anti-DPI interval must be 15..300s and shorter than observation max age")
 	}
 	return p,p.Enabled,nil
+}
+
+// The CLI starts each box once, including after a reload. A failed Start
+// must leave no running instance for serve to clean up.
+type adaptiveInstance struct {
+    *box.Box
+    cancel context.CancelFunc
+    attach func() error
+}
+
+func (i *adaptiveInstance) Start() error {
+    if err := i.Box.Start(); err != nil {
+        return err
+    }
+    if err := i.attach(); err != nil {
+        i.cancel()
+        _ = i.Box.Close()
+        return fmt.Errorf("start Anti-DPI: %w", err)
+    }
+    return nil
 }
 
 func startAdaptiveCLI(ctx context.Context,instance *box.Box,p ac.Config,enabled bool,pair *[2]ac.MuxProfile) error {

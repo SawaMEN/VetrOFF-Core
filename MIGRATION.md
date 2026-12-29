@@ -1,15 +1,18 @@
 # VetrOFF-Core 0.1.3
 
 The release tracks the official Hiddify branches independently. The following
-commits were checked on 28 December 2026.
+commits were checked on 29 December 2026.
 
 | Source | Revision |
 | --- | --- |
-| hiddify-core main | c7eb1ded4cc5 |
-| hiddify-sing-box v5 | aa7388a9be80 |
+| hiddify-core main | 976874eb9a0d |
+| hiddify-sing-box v5 | 978bb3d295b8 |
 | ray2sing main | 1e1eae591d54 |
 | nested sing-vmess | 3206fca7d113 |
 | Hiddify Xray fork | 03dfb66a3b4f |
+
+This update includes upstream DNS tunnel fixes, browser-based sign-in support
+in the core API and bounded QUIC uploads for iOS VPNs.
 
 Build with Go 1.27.5. VetroffProxy is pinned to v0.1.7. The upstream sing,
 Soar and MasterDnsVPN revisions now provide the required fixes. The build

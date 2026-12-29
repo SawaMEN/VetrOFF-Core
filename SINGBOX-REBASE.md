@@ -1,6 +1,6 @@
 # Hiddify sing-box v5 rebase
 
-The 0.1.3 series applies directly to upstream aa7388a9be80. The fork uses
+The 0.1.3 series applies directly to upstream 978bb3d295b8. The fork uses
 the nested modules at their original gitlinks, including sing, Soar and
 MasterDnsVPN. The former fallback pins and the Soar Abort backport are retired.
 The panel WARP migration belongs to the sing-box overlay. VLESS changes to

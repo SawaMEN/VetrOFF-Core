@@ -49,7 +49,7 @@ func AttachNativeAdaptiveConnect(policyJSON, selectorTag, endpoint string, inter
 	nativeAdaptiveMu.Lock()
 	defer nativeAdaptiveMu.Unlock()
 	instance, parent := static.running()
-	if instance == nil || parent.Err() != nil || currentCoreState() == CoreStates_STOPPING {
+	if instance == nil || parent == nil || parent.Err() != nil || currentCoreState() == CoreStates_STOPPING {
 		return nil, errors.New("Core is not running")
 	}
 	outbound, _ := instance.Outbound().Outbound(selectorTag)
