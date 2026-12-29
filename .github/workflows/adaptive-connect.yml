@@ -208,7 +208,7 @@ jobs:
   macos-sdk:
     needs: integration
     name: Experimental Adaptive Connect macOS ARM64 SDK
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 80
     env:
       GOTOOLCHAIN: local
@@ -336,7 +336,7 @@ jobs:
   macos-app:
     name: Experimental Adaptive Connect macOS ARM64 app
     needs: macos-sdk
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4

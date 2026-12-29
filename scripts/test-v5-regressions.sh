@@ -42,3 +42,15 @@ go test -mod=readonly -count=1 -timeout=8m -tags "$tags" -ldflags '-checklinknam
 for test in "${merged_tests[@]}"; do
   grep -Fq -- "--- PASS: TestH_$test " "$report/merged-v5.log"
 done
+
+# A delayed context timer must not forward a DNS request past its deadline.
+dns_tests=(
+  TestVetrOFFSequentialExpiredDeadline TestH_GroupSequentialHonorsCancellation
+  TestH_GroupSequentialBoundsAHangingServer TestH_GroupSequentialThroughADNSTunnel
+)
+dns_pattern=$(IFS='|'; printf '^(%s)$' "${dns_tests[*]}")
+go test -mod=readonly -count=1 -timeout=2m -tags "$tags" -ldflags '-checklinkname=0' \
+  -run "$dns_pattern" -v github.com/sagernet/sing-box/dns/transport | tee "$report/dns.log"
+for test in "${dns_tests[@]}"; do
+  grep -Fq -- "--- PASS: $test " "$report/dns.log"
+done

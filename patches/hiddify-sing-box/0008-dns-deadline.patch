@@ -1,0 +1,73 @@
+diff --git a/dns/transport/h_group_modes.go b/dns/transport/h_group_modes.go
+index 4f7272e97ce44dc0d751a3f70cf0349d277d3607..16192eac270d8c9abee21673f2f4c9723077cfa2 100644
+--- a/dns/transport/h_group_modes.go
++++ b/dns/transport/h_group_modes.go
+@@ -158,8 +158,11 @@ func (t *GroupTransport) exchangeModes(ctx context.Context, transportManager ada
+ func (t *GroupTransport) finishCanceled(ctx context.Context, collector *groupCollector, callback func(response *mDNS.Msg, err error)) {
+ 	if collector.fallback != nil {
+ 		callback(collector.fallback, nil)
++	} else if err := ctx.Err(); err != nil {
++		callback(nil, err)
+ 	} else {
+-		callback(nil, ctx.Err())
++		// The deadline has elapsed but Done has not been closed yet.
++		callback(nil, context.DeadlineExceeded)
+ 	}
+ }
+ 
+diff --git a/dns/transport/h_group_sequential.go b/dns/transport/h_group_sequential.go
+index f3a8e1d10e849986c7543dff21eddaf6e452e14b..612f1b671a1983849ac9b71773fd18179abd1ada 100644
+--- a/dns/transport/h_group_sequential.go
++++ b/dns/transport/h_group_sequential.go
+@@ -254,6 +254,12 @@ func (t *GroupTransport) exchangeSequential(ctx context.Context, transportManage
+ 				hedge.Reset(wait)
+ 				continue
+ 			}
++			// A member timeout can fire before the caller's deadline timer runs.
++			// Do not send the question to another server in that window.
++			if ctx.Err() != nil || timeLeft(ctx) <= 0 {
++				finish(func() { t.finishCanceled(ctx, &collector, callback) })
++				return
++			}
+ 			query.ask(ctx)
+ 			hedge.Reset(query.hedgeDelay(ctx))
+ 		case <-connecting:
+diff --git a/dns/transport/vetroff_deadline_test.go b/dns/transport/vetroff_deadline_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..bc1a6ae34bf7507d04e170e35a97752f7b6d602e
+--- /dev/null
++++ b/dns/transport/vetroff_deadline_test.go
+@@ -0,0 +1,33 @@
++package transport
++
++import (
++	"context"
++	"testing"
++	"time"
++
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/option"
++
++	mDNS "github.com/miekg/dns"
++	"github.com/stretchr/testify/require"
++)
++
++// Model a caller whose deadline elapsed before its timer goroutine closed Done.
++// A resolver must not receive the question during that gap.
++type delayedCancellation struct {
++	context.Context
++	deadline time.Time
++}
++
++func (c delayedCancellation) Deadline() (time.Time, bool) { return c.deadline, true }
++
++func TestVetrOFFSequentialExpiredDeadline(t *testing.T) {
++	next := hMember("next", hReply("192.0.2.1"))
++	group := hNewGroup(t, option.GroupDNSServerOptions{Mode: C.DNSGroupModeSequential}, next)
++	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
++	defer cancel()
++	expired := delayedCancellation{ctx, time.Now().Add(-time.Millisecond)}
++	_, err := group.Exchange(expired, new(mDNS.Msg).SetQuestion("example.test.", mDNS.TypeA))
++	require.Zero(t, next.calls.Load())
++	require.ErrorIs(t, err, context.DeadlineExceeded)
++}
