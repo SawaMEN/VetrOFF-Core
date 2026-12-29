@@ -1,20 +1,32 @@
 # Как пользоваться VetrOFF-Core
 
-[Скачать 0.1.0](https://github.com/SawaMEN/VetrOFF-Core/releases/tag/v0.1.0) ·
+[Скачать последнюю версию](https://github.com/SawaMEN/VetrOFF-Core/releases/latest) ·
 [Сервер](#сервер-linux) · [Клиент](#клиент) · [Готовый профиль](#готовый-профиль) · [Флаги](#команды-и-флаги)
 
 ## Установка
 
-Выберите файл по системе и процессору. `amd64` — это x64, `arm64` — ARM64. На macOS файлы начинаются с `vetroff-core-darwin-`: Apple Silicon нужен `arm64`, Intel — `amd64`. Для Windows скачайте `vetroff-core-windows-amd64.exe`.
+Выберите файл для своей платформы. Обозначение `amd64` соответствует x64, а `arm64` — ARM64.
 
-Поместите файл и конфигурацию в одну папку. Для удобства переименуйте бинарник в `vetroff-core` на Linux/macOS или `vetroff-core.exe` на Windows. На Linux/macOS разрешите запуск:
+| Платформа | Файл в релизе |
+| --- | --- |
+| Linux x64 | `vetroff-core-linux-amd64.tar.gz` |
+| Linux ARM64 | `vetroff-core-linux-arm64.tar.gz` |
+| Windows x64 | `vetroff-core-windows-amd64.exe.tar.gz` |
+| macOS Apple Silicon | `vetroff-core-darwin-arm64` |
+| macOS Intel | `vetroff-core-darwin-amd64` |
+
+Сверьте хеш загруженного файла с `SHA256SUMS` из релиза. В Linux и Windows распакуйте архив целиком. Оставьте `libcronet.so` или `libcronet.dll` рядом с программой для работы Naive. В macOS библиотека встроена.
+
+Поместите рядом конфигурацию. Для удобства переименуйте программу в `vetroff-core` на Linux и macOS или `vetroff-core.exe` на Windows. В Linux и macOS разрешите запуск и проверьте версию.
 
 ```bash
 chmod +x ./vetroff-core
 ./vetroff-core version
 ```
 
-В PowerShell используйте `./vetroff-core.exe` вместо `./vetroff-core`. Перед переименованием при желании сверьте хеш скачанного файла с файлом `SHA256SUMS` из релиза.
+В PowerShell используйте `./vetroff-core.exe` вместо `./vetroff-core`.
+
+При обновлении с 0.1.2 сохраните копию предыдущей версии с библиотекой, профилями и кешем. Перед перезапуском проверьте профиль командой `./vetroff-core check -c config.json`. Пустой профиль Tor в CLI требует отдельного локального SOCKS5-сервиса Tor на `127.0.0.1:9050`.
 
 ## Сервер Linux
 

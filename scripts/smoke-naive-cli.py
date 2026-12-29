@@ -66,7 +66,7 @@ def run(binary, quic):
                   "outbounds": [{"type": "direct", "tag": "direct"}, outbound],
                   "route": {"rules": [{"inbound": ["local"], "action": "route",
                                        "outbound": "client"}], "final": "direct"},
-                  "experimental": {"monitoring": {"urls": [target_url], "ip_info_url": target_url}}}
+                  "experimental": {"monitoring": {"urls": [target_url], "ipinfo_url": target_url}}}
         profile = folder / "profile.json"
         profile.write_text(json.dumps(config), encoding="utf-8")
         env = os.environ.copy()

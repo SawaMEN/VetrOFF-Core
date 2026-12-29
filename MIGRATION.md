@@ -9,6 +9,7 @@ commits were checked on 28 December 2026.
 | hiddify-sing-box v5 | aa7388a9be80 |
 | ray2sing main | 1e1eae591d54 |
 | nested sing-vmess | 3206fca7d113 |
+| Hiddify Xray fork | 03dfb66a3b4f |
 
 Build with Go 1.27.5. VetroffProxy is pinned to v0.1.7. The upstream sing,
 Soar and MasterDnsVPN revisions now provide the required fixes. The build
@@ -30,6 +31,9 @@ verifies the effective source trees and records each nested dependency.
   and HiddifyTunnelCore containing XCFrameworks. Clients built against the old
   gomobile API need updated bindings. OpenWrt IPK and APK files are router
   packages.
+- Monitoring accepts both `ipinfo_url` and the previous `ip_info_url` field.
+  New configurations use `ipinfo_url`. Reverse VLESS retains addressed UDP
+  datagrams with an empty payload.
 - The legacy WARP conversion is included in the verified sing-box tree.
   Existing explicit cache preferences retain their value.
 

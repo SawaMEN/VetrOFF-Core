@@ -1,0 +1,13 @@
+diff --git a/go.mod b/go.mod
+index e624e8c23cc4f57333c85f0bf2d0622b49cb3706..a2a738d4d09182d1b151a3c5333b01aa0fcc9b9c 100644
+--- a/go.mod
++++ b/go.mod
+@@ -372,7 +372,7 @@ require (
+ 
+ // replace github.com/sagernet/sing-box => github.com/hiddify/hiddify-sing-box v1.13.0-rc.2.0.20260209222802-dd10a2129de7
+ 
+-replace github.com/xtls/xray-core => github.com/hiddify/xray-core v0.0.0-20261225112841-03dfb66a3b4f
++replace github.com/xtls/xray-core => ./third_party/xray-core
+ 
+ replace github.com/bepass-org/warp-plus => github.com/hiddify/warp-plus v0.0.0-20240717223357-4f3122e0d11d
+ 

@@ -41,6 +41,7 @@ assert_sha() {
 
 nested_manifest() {
   local mode sha stage path nested
+  printf '%s %s %s\n' third_party/xray-core "$(git -C "$WORK/third_party/xray-core" rev-parse HEAD)" "$(git -C "$WORK/third_party/xray-core" write-tree)"
   while read -r mode sha stage path; do
     [[ "$mode" == 160000 ]] || continue
     nested="$WORK/hiddify-sing-box/$path"
@@ -60,6 +61,8 @@ verify_prepared_sources() {
   assert_sha "$WORK/hiddify-sing-box" "$SING_SHA"
   assert_sha "$WORK/ray2sing" "$RAY_SHA"
   assert_sha "$WORK/hiddify-sing-box/replace/sing-vmess" "$SING_VMESS_SHA"
+  assert_sha "$WORK/third_party/xray-core" "$XRAY_SHA"
+  assert_source_tree "$WORK/third_party/xray-core" "$XRAY_TREE"
   assert_source_tree "$WORK" "$CORE_TREE"
   assert_source_tree "$WORK/hiddify-sing-box" "$SING_TREE"
   assert_source_tree "$WORK/ray2sing" "$RAY_TREE"

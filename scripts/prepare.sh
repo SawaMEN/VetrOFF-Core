@@ -123,6 +123,15 @@ assert_sha "$vmess" "$vmess_base"
 apply_series sing-vmess "$vmess" "$vmess_base" "$vmess_base"
 vmess_tree=$(verify_patched_tree "$vmess" "$vmess_base" "$vmess_base" "$vmess_expected")
 
+# Keep the same Xray revision as Hiddify. The patch preserves empty UDP
+# datagrams in the reverse multiplexer's pipes.
+xray="$WORK/third_party/xray-core"
+xray_base=$(< "$ROOT/patches/xray-core/base-revision")
+xray_expected=$(< "$ROOT/patches/xray-core/expected-tree")
+checkout_source "$xray" https://github.com/hiddify/xray-core.git "$xray_base"
+apply_series xray-core "$xray" "$xray_base" "$xray_base"
+xray_tree=$(verify_patched_tree "$xray" "$xray_base" "$xray_base" "$xray_expected")
+
 nested_manifest > "$ROOT/.build/nested-sources.lock"
 cat > "$ROOT/.build/prepared-sources.lock" <<LOCK
 SOURCE_MODE=${VETROFF_SOURCE_MODE:-locked}
@@ -134,5 +143,7 @@ SING_TREE=$sing_tree
 RAY_TREE=$ray_tree
 SING_VMESS_SHA=$vmess_base
 SING_VMESS_TREE=$vmess_tree
+XRAY_SHA=$xray_base
+XRAY_TREE=$xray_tree
 LOCK
 echo 'Applied all source and nested dependency patch series and verified the source trees for locked revisions.'

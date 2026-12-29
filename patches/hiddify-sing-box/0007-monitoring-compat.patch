@@ -1,0 +1,78 @@
+diff --git a/option/monitoring.go b/option/monitoring.go
+index a1117faf9fcb72b413ed18a3ae05032deef49d86..04186a8bb0548f1e7df5cb2710d331a14c66419e 100644
+--- a/option/monitoring.go
++++ b/option/monitoring.go
+@@ -3,13 +3,14 @@ package option
+ import "github.com/sagernet/sing/common/json/badoption"
+ 
+ type MonitoringOptions struct {
+-	Interval       badoption.Duration `json:"interval,omitempty"`
+-	URLs           []string           `json:"urls,omitempty"`       //H
+-	IpInfoURL      string             `json:"ipinfo_url,omitempty"` //H subscription `ipinfo-url`
+-	Workers        int                `json:"workers,omitempty"`
+-	DebounceWindow badoption.Duration `json:"debounce_window,omitempty"`
+-	URLTestTimeout badoption.Duration `json:"url_test_timeout,omitempty"`
+-	IdleTimeout    badoption.Duration `json:"idle_timeout,omitempty"`
++	LegacyIPInfoURL string             `json:"ip_info_url,omitempty"`
++	Interval        badoption.Duration `json:"interval,omitempty"`
++	URLs            []string           `json:"urls,omitempty"`       //H
++	IpInfoURL       string             `json:"ipinfo_url,omitempty"` //H subscription `ipinfo-url`
++	Workers         int                `json:"workers,omitempty"`
++	DebounceWindow  badoption.Duration `json:"debounce_window,omitempty"`
++	URLTestTimeout  badoption.Duration `json:"url_test_timeout,omitempty"`
++	IdleTimeout     badoption.Duration `json:"idle_timeout,omitempty"`
+ 	// H: a test asked for (a tap, a selection) is one attempt: with no answer by the first of
+ 	// these it shows as being tested, unless it worked before; the last is its deadline. The answer
+ 	// shows at once. Empty is 2s, 4s, 10s.
+diff --git a/option/options.go b/option/options.go
+index ce04819c4ae7d6654888323211ee4ff76f4e7f1a..27e9fef32f052c1da50d02d66528f0a49e226813 100644
+--- a/option/options.go
++++ b/option/options.go
+@@ -44,6 +44,13 @@ func (o *Options) UnmarshalJSONContext(ctx context.Context, content []byte) erro
+ 	if err != nil {
+ 		return err
+ 	}
++	if o.Experimental != nil && o.Experimental.Monitoring != nil {
++		m := o.Experimental.Monitoring
++		if m.IpInfoURL == "" {
++			m.IpInfoURL = m.LegacyIPInfoURL
++		}
++		m.LegacyIPInfoURL = ""
++	}
+ 	if err := migrateLegacyWARPMASQUE(ctx, o, content); err != nil {
+ 		return err
+ 	}
+diff --git a/option/vetroff_monitoring_test.go b/option/vetroff_monitoring_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..a7ab71d7247c3b4f64e2bc82d6b86a2caa7e1ac4
+--- /dev/null
++++ b/option/vetroff_monitoring_test.go
+@@ -0,0 +1,28 @@
++package option_test
++
++import (
++	"context"
++	"testing"
++
++	"github.com/sagernet/sing-box/include"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/json"
++	"github.com/stretchr/testify/require"
++)
++
++func TestVetrOFFMonitoringIPInfoURL(t *testing.T) {
++	ctx := include.Context(context.Background())
++	for _, test := range []struct{ fields, want string }{
++		{`"ip_info_url":"https://legacy.example/ip"`, "https://legacy.example/ip"},
++		{`"ipinfo_url":"https://current.example/ip"`, "https://current.example/ip"},
++		{`"ip_info_url":"https://legacy.example/ip","ipinfo_url":"https://current.example/ip"`, "https://current.example/ip"},
++	} {
++		opts, err := json.UnmarshalExtendedContext[option.Options](ctx, []byte(`{"experimental":{"monitoring":{`+test.fields+`}}}`))
++		require.NoError(t, err)
++		require.Equal(t, test.want, opts.Experimental.Monitoring.IpInfoURL)
++		encoded, err := json.MarshalContext(ctx, opts)
++		require.NoError(t, err)
++		require.NotContains(t, string(encoded), `"ip_info_url"`)
++		require.Contains(t, string(encoded), `"ipinfo_url"`)
++	}
++}

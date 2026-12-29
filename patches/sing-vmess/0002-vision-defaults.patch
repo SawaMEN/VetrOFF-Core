@@ -1,0 +1,63 @@
+diff --git a/vless/vision.go b/vless/vision.go
+index 6b9cb6508096a5e38e271b9ae8002abd877c83b6..f5df002ab5791e7cc0a9dcbaf7530461b7a5f42b 100644
+--- a/vless/vision.go
++++ b/vless/vision.go
+@@ -704,11 +704,15 @@ func (c *VisionConn) padding(buffer *buf.Buffer, command byte, isTLS bool) *buf.
+ 	if buffer != nil {
+ 		contentLen = buffer.Len()
+ 	}
+-	if contentLen < int(c.testseed[0]) && isTLS {
+-		l, _ := rand.Int(rand.Reader, big.NewInt(int64(c.testseed[1])))
+-		paddingLen = int(l.Int64()) + int(c.testseed[2]) - contentLen
++	seed := c.testseed
++	if seed == [4]uint32{} {
++		seed, _ = ValidateVisionTestseed(nil)
++	}
++	if contentLen < int(seed[0]) && isTLS {
++		l, _ := rand.Int(rand.Reader, big.NewInt(int64(seed[1])))
++		paddingLen = int(l.Int64()) + int(seed[2]) - contentLen
+ 	} else {
+-		l, _ := rand.Int(rand.Reader, big.NewInt(int64(c.testseed[3])))
++		l, _ := rand.Int(rand.Reader, big.NewInt(int64(seed[3])))
+ 		paddingLen = int(l.Int64())
+ 	}
+ 	var bufferLen int
+diff --git a/vless/xui_reverse_native_test.go b/vless/xui_reverse_native_test.go
+index afd0f903bae41548ff8601fdda7f1c1894b99014..51b77a564fa0ed43e01509c38328aefbad0e3e45 100644
+--- a/vless/xui_reverse_native_test.go
++++ b/vless/xui_reverse_native_test.go
+@@ -39,7 +39,7 @@ func TestH_VisionFragmentedUUIDPrefix(t *testing.T) {
+ 	}
+ }
+ 
+-func TestH_VisionConcurrentTLSFilterSnapshot(t *testing.T) {
++func TestH_VisionConcurrentTLSFiltering(t *testing.T) {
+ 	const workers, iterations = 8, 125
+ 	conn := &VisionConn{numberOfPacketToFilter: 10000}
+ 	var wg sync.WaitGroup
+@@ -48,13 +48,14 @@ func TestH_VisionConcurrentTLSFilterSnapshot(t *testing.T) {
+ 		go func() {
+ 			defer wg.Done()
+ 			for n := 0; n < iterations; n++ {
++				conn.filterAccess.Lock()
+ 				conn.filterTLS([][]byte{{0, 0, 0, 0, 0, 0, 0}})
+-				_, _, _ = conn.filterSnapshot()
++				conn.filterAccess.Unlock()
+ 			}
+ 		}()
+ 	}
+ 	wg.Wait()
+-	if got, want := conn.filterPackets(), 10000-workers*iterations; got != want {
++	if got, want := conn.numberOfPacketToFilter, 10000-workers*iterations; got != want {
+ 		t.Fatalf("filtered packets = %d, want %d", got, want)
+ 	}
+ }
+@@ -64,7 +65,7 @@ func TestH_VisionFilterStopsAtZero(t *testing.T) {
+ 	// No logger is required: stopping at zero must not touch the next packet.
+ 	// Set a second buffer only if the counter was not exhausted already.
+ 	conn.filterTLS(nil)
+-	if got := conn.filterPackets(); got != 1 {
++	if got := conn.numberOfPacketToFilter; got != 1 {
+ 		t.Fatalf("no input unexpectedly consumed filter budget: %d", got)
+ 	}
+ }
