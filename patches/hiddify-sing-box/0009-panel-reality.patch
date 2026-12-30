@@ -1,0 +1,185 @@
+diff --git a/common/tls/h_panel_reality.go b/common/tls/h_panel_reality.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..4523bfb5e681195b466a2fcd51ab40f495e66924
+--- /dev/null
++++ b/common/tls/h_panel_reality.go
+@@ -0,0 +1,76 @@
++//go:build with_utls
++
++package tls
++
++import (
++	"bytes"
++	"errors"
++	"math"
++	"strconv"
++	"strings"
++
++	"github.com/sagernet/sing-box/option"
++
++	utls "github.com/metacubex/utls"
++)
++
++// Keep the panel's REALITY controls on top of the current Hiddify TLS implementation.
++func hPanelRealityOptions(config *utls.RealityConfig, opts *option.InboundRealityOptions) error {
++	config.ServerNames = make(map[string]bool)
++	if config.ServerName != "" || len(opts.ServerNames) == 0 {
++		config.ServerNames[config.ServerName] = true
++	}
++	for _, name := range opts.ServerNames {
++		if strings.TrimSpace(name) == "" {
++			return errors.New("empty REALITY server_names entry")
++		}
++		config.ServerNames[name] = true
++	}
++	if opts.Xver > 2 {
++		return errors.New("invalid REALITY xver")
++	}
++	config.Xver = opts.Xver
++	var err error
++	config.MinClientVer, err = hPanelClientVersion(opts.MinClientVersion)
++	if err != nil {
++		return err
++	}
++	config.MaxClientVer, err = hPanelClientVersion(opts.MaxClientVersion)
++	if err != nil {
++		return err
++	}
++	if len(config.MaxClientVer) > 0 && bytes.Compare(config.MinClientVer, config.MaxClientVer) > 0 {
++		return errors.New("REALITY min_client_version exceeds max_client_version")
++	}
++	for _, limit := range []*option.RealityLimitFallback{opts.LimitFallbackUpload, opts.LimitFallbackDownload} {
++		if limit != nil && (limit.AfterBytes > math.MaxInt64 || limit.BytesPerSec > math.MaxInt64 || limit.BurstBytesPerSec > math.MaxInt64) {
++			return errors.New("REALITY fallback limit exceeds int64")
++		}
++	}
++	if opts.LimitFallbackUpload != nil {
++		config.LimitFallbackUpload = utls.RealityLimitFallback(*opts.LimitFallbackUpload)
++	}
++	if opts.LimitFallbackDownload != nil {
++		config.LimitFallbackDownload = utls.RealityLimitFallback(*opts.LimitFallbackDownload)
++	}
++	return nil
++}
++
++func hPanelClientVersion(version string) ([]byte, error) {
++	if version == "" {
++		return nil, nil
++	}
++	parts := strings.Split(version, ".")
++	if len(parts) != 3 {
++		return nil, errors.New("invalid REALITY client version")
++	}
++	out := make([]byte, 3)
++	for i, part := range parts {
++		v, err := strconv.ParseUint(part, 10, 8)
++		if err != nil {
++			return nil, errors.New("invalid REALITY client version")
++		}
++		out[i] = byte(v)
++	}
++	return out, nil
++}
+diff --git a/common/tls/h_panel_reality_test.go b/common/tls/h_panel_reality_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..29726a7e6f0884968e349e802e7618102d260ebe
+--- /dev/null
++++ b/common/tls/h_panel_reality_test.go
+@@ -0,0 +1,51 @@
++//go:build with_utls
++
++package tls
++
++import (
++	"encoding/base64"
++	"encoding/json"
++	"testing"
++
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/logger"
++
++	"github.com/stretchr/testify/require"
++)
++
++func TestH_PanelRealityOptions(t *testing.T) {
++	var r option.InboundRealityOptions
++	require.NoError(t, json.Unmarshal([]byte(`{
++        "enabled":true, "server_names":["alt.test"], "xver":2,
++        "min_client_version":"1.8.0", "max_client_version":"30.0.0",
++        "limit_fallback_upload":{"after_bytes":100,"bytes_per_sec":200,"burst_bytes_per_sec":300},
++        "limit_fallback_download":{"bytes_per_sec":400}
++    }`), &r))
++	r.PrivateKey = base64.RawURLEncoding.EncodeToString(make([]byte, 32))
++	r.Handshake.Server, r.Handshake.ServerPort = "127.0.0.1", 443
++	cfg, err := NewRealityServer(t.Context(), logger.NOP(), option.InboundTLSOptions{Enabled: true, ServerName: "primary.test", Reality: &r})
++	require.NoError(t, err)
++	defer cfg.Close()
++	got := cfg.(*RealityServerConfig).config
++	require.True(t, got.ServerNames["primary.test"] && got.ServerNames["alt.test"])
++	require.Equal(t, []byte{1, 8, 0}, got.MinClientVer)
++	require.Equal(t, []byte{30, 0, 0}, got.MaxClientVer)
++	require.Equal(t, byte(2), got.Xver)
++	require.Equal(t, uint64(100), got.LimitFallbackUpload.AfterBytes)
++	require.Equal(t, uint64(200), got.LimitFallbackUpload.BytesPerSec)
++	require.Equal(t, uint64(300), got.LimitFallbackUpload.BurstBytesPerSec)
++	require.Equal(t, uint64(400), got.LimitFallbackDownload.BytesPerSec)
++	for _, invalid := range []string{
++		`{"xver":3}`, `{"min_client_version":"1.256.0"}`,
++		`{"max_client_version":"1.0"}`, `{"max_client_version":"1.0.0"}`,
++		`{"limit_fallback_upload":{"after_bytes":-1}}`,
++		`{"limit_fallback_download":{"after_bytes":9223372036854775808}}`,
++		`{"server_names":[""]}`,
++	} {
++		bad := r
++		if json.Unmarshal([]byte(invalid), &bad) == nil {
++			_, err := NewRealityServer(t.Context(), logger.NOP(), option.InboundTLSOptions{Enabled: true, ServerName: "primary.test", Reality: &bad})
++			require.Error(t, err, invalid)
++		}
++	}
++}
+diff --git a/common/tls/reality_server.go b/common/tls/reality_server.go
+index 703a157f514e0e90ef08223e02252ba21eb3cc0e..88595b273700d21021cd3be58f93b325714fc30f 100644
+--- a/common/tls/reality_server.go
++++ b/common/tls/reality_server.go
+@@ -100,7 +100,9 @@ func NewRealityServer(ctx context.Context, logger log.ContextLogger, options opt
+ 	tlsConfig.Type = N.NetworkTCP
+ 	tlsConfig.Dest = options.Reality.Handshake.ServerOptions.Build().String()
+ 
+-	tlsConfig.ServerNames = map[string]bool{options.ServerName: true}
++	if err := hPanelRealityOptions(&tlsConfig, options.Reality); err != nil { //H
++		return nil, err //H
++	} //H
+ 	privateKey, err := base64.RawURLEncoding.DecodeString(options.Reality.PrivateKey)
+ 	if err != nil {
+ 		return nil, E.Cause(err, "decode private key")
+diff --git a/option/h_panel_reality.go b/option/h_panel_reality.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..3e6f500cfadcfb19eb1db7a15381d1b4bf707d93
+--- /dev/null
++++ b/option/h_panel_reality.go
+@@ -0,0 +1,8 @@
++package option
++
++// RealityLimitFallback controls the rate of traffic forwarded to the handshake server.
++type RealityLimitFallback struct {
++	AfterBytes       uint64 `json:"after_bytes,omitempty"`
++	BytesPerSec      uint64 `json:"bytes_per_sec,omitempty"`
++	BurstBytesPerSec uint64 `json:"burst_bytes_per_sec,omitempty"`
++}
+diff --git a/option/tls.go b/option/tls.go
+index 3cb40f3cb46e7569654a89025f16abe6346a285a..a4d6ae4ddaf5b80841de6c8d849b61291853d17f 100644
+--- a/option/tls.go
++++ b/option/tls.go
+@@ -288,6 +288,12 @@ func (c CurvePreference) DescribeSchema(builder schema.Builder) (*schema.Node, e
+ }
+ 
+ type InboundRealityOptions struct {
++	ServerNames       []string                       `json:"server_names,omitempty"` //H
++	MinClientVersion  string                         `json:"min_client_version,omitempty"` //H
++	MaxClientVersion  string                         `json:"max_client_version,omitempty"` //H
++	Xver              uint8                          `json:"xver,omitempty"` //H
++	LimitFallbackUpload *RealityLimitFallback        `json:"limit_fallback_upload,omitempty"` //H
++	LimitFallbackDownload *RealityLimitFallback      `json:"limit_fallback_download,omitempty"` //H
+ 	Enabled           bool                           `json:"enabled,omitempty"`
+ 	Handshake         InboundRealityHandshakeOptions `json:"handshake,omitempty"`
+ 	PrivateKey        string                         `json:"private_key,omitempty"`

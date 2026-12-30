@@ -1,4 +1,4 @@
-# VetrOFF-Core 0.1.3
+# VetrOFF-Core 0.1.4
 
 The release tracks the official Hiddify branches independently. The following
 commits were checked on 29 December 2026.
@@ -17,6 +17,14 @@ in the core API and bounded QUIC uploads for iOS VPNs.
 Build with Go 1.27.5. VetroffProxy is pinned to v0.1.7. The upstream sing,
 Soar and MasterDnsVPN revisions now provide the required fixes. The build
 verifies the effective source trees and records each nested dependency.
+
+## 3x-ui compatibility
+
+Version 0.1.4 restores two integrations missing from 0.1.3. The MASQUE
+server enforces the shared per-user upload and download limits configured
+by the panel. Existing client-side WARP profiles require no re-registration.
+The REALITY listener accepts additional server names, client version bounds,
+xver and fallback traffic limits. The upstream v5 revisions stay unchanged.
 
 ## Deployment
 

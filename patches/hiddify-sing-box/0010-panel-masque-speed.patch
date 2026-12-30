@@ -1,0 +1,170 @@
+diff --git a/protocol/masque/server.go b/protocol/masque/server.go
+index 279ac3e97bb1477f68281c165982312790262865..4773751ea7c602387196432d9f759a6e606785e4 100644
+--- a/protocol/masque/server.go
++++ b/protocol/masque/server.go
+@@ -100,6 +100,7 @@ func NewServerEndpoint(ctx context.Context, router adapter.Router, logger log.Co
+ 		return nil, err
+ 	}
+ 	server, err := masque.NewServer(masque.ServerOptions{
++		SpeedScope:        tag, //H
+ 		Context:           ctx,
+ 		Logger:            logger,
+ 		Path:              options.Path,
+diff --git a/transport/masque/h_panel_speed.go b/transport/masque/h_panel_speed.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..c8d2574acd74e406af52715e7c49ec5ce2131d3c
+--- /dev/null
++++ b/transport/masque/h_panel_speed.go
+@@ -0,0 +1,17 @@
++package masque
++
++import "github.com/sagernet/sing/common/buf"
++
++// Charge the original IP packets once, before the HTTP/3 datagram or HTTP
++// capsule path takes ownership. Client-side WARP sessions do not use this hook.
++func (s *serverSession) writePackets(buffers []*buf.Buffer) error {
++	if s.speed != nil {
++		for _, packet := range buffers {
++			if err := s.speed.Wait(s.session.ctx, 1, packet.Len()); err != nil {
++				buf.ReleaseMulti(buffers)
++				return err
++			}
++		}
++	}
++	return s.session.writePackets(buffers)
++}
+diff --git a/transport/masque/h_panel_speed_test.go b/transport/masque/h_panel_speed_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..3de523d4ac57a4b96d8d518cc8aa280e18bf1e6d
+--- /dev/null
++++ b/transport/masque/h_panel_speed_test.go
+@@ -0,0 +1,57 @@
++package masque
++
++import (
++	"errors"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"net/netip"
++	"os"
++	"testing"
++
++	"github.com/sagernet/sing/common/auth"
++	"github.com/sagernet/sing/common/logger"
++	M "github.com/sagernet/sing/common/metadata"
++
++	"github.com/stretchr/testify/require"
++)
++
++type panelTunnelRequest struct {
++	req      *http.Request
++	accepted bool
++	status   int
++}
++
++func (r *panelTunnelRequest) Request() *http.Request { return r.req }
++func (r *panelTunnelRequest) Source() M.Socksaddr    { return M.Socksaddr{} }
++func (r *panelTunnelRequest) Accept() (io.ReadWriteCloser, error) {
++	r.accepted = true
++	return nil, errors.New("stop before opening a stream")
++}
++func (r *panelTunnelRequest) Reject(status int, _ http.Header) { r.status = status }
++
++func TestH_PanelMASQUERejectsUnavailableBroker(t *testing.T) {
++	server, err := NewServer(ServerOptions{
++		Context: t.Context(), Logger: logger.NOP(), SpeedScope: "home", Path: DefaultPath,
++		Address: []netip.Prefix{netip.MustParsePrefix("10.8.0.1/24")},
++	})
++	require.NoError(t, err)
++	defer server.Close()
++	ctx := auth.ContextWithUser(t.Context(), "alice")
++	run := func(path string) *panelTunnelRequest {
++		t.Setenv("XUI_SPEED_BROKER", path)
++		req := &panelTunnelRequest{req: httptest.NewRequest(http.MethodConnect, "/.well-known/masque/ip/*/*/", nil)}
++		server.NewTunnelRequest(ctx, req)
++		return req
++	}
++	require.True(t, run("").accepted)
++	path := t.TempDir() + "/broker.json"
++	// Missing credentials must affect the configured endpoint and user only.
++	require.NoError(t, os.WriteFile(path, []byte(`{"users":{"masque:other:alice":"id","masque:home:bob":"id"}}`), 0600))
++	require.True(t, run(path).accepted)
++	require.NoError(t, os.WriteFile(path, []byte(`{"users":{"masque:home:alice":"id"}}`), 0600))
++	require.Equal(t, http.StatusServiceUnavailable, run(path).status)
++	failed := run(t.TempDir() + "/missing")
++	require.False(t, failed.accepted)
++	require.Equal(t, http.StatusServiceUnavailable, failed.status)
++}
+diff --git a/transport/masque/server.go b/transport/masque/server.go
+index 8f8db8b2b9236d5ff2fb26a0361e9544cd14ce81..ce5abb70754dd04b5ee2b386243a660eb74dfd3c 100644
+--- a/transport/masque/server.go
++++ b/transport/masque/server.go
+@@ -9,6 +9,7 @@ import (
+ 	"strings"
+ 	"sync"
+ 
++	"github.com/sagernet/sing-box/internal/xuispeed" //H
+ 	transportHTTP "github.com/sagernet/sing-box/transport/http"
+ 	"github.com/sagernet/sing-tun"
+ 	"github.com/sagernet/sing/common"
+@@ -28,6 +29,7 @@ type ServerHandler interface {
+ }
+ 
+ type ServerOptions struct {
++	SpeedScope        string //H
+ 	Context           context.Context
+ 	Logger            logger.ContextLogger
+ 	Path              string
+@@ -40,6 +42,7 @@ type ServerOptions struct {
+ }
+ 
+ type Server struct {
++	speedScope      string //H
+ 	ctx             context.Context
+ 	logger          logger.ContextLogger
+ 	template        *Template
+@@ -56,6 +59,7 @@ type Server struct {
+ }
+ 
+ type serverSession struct {
++	speed *xuispeed.Client //H
+ 	*session
+ 	queue            *tun.OutboundQueue
+ 	server           *Server
+@@ -75,6 +79,7 @@ func NewServer(options ServerOptions) (*Server, error) {
+ 		return nil, E.New("missing address")
+ 	}
+ 	server := &Server{
++		speedScope:    options.SpeedScope, //H
+ 		ctx:           options.Context,
+ 		logger:        options.Logger,
+ 		template:      template,
+@@ -179,6 +184,13 @@ func (s *Server) NewTunnelRequest(ctx context.Context, request transportHTTP.Tun
+ 		ctx:    ctx,
+ 	}
+ 	current.user, _ = auth.UserFromContext[string](ctx)
++	current.speed, err = xuispeed.New("masque:" + s.speedScope + ":" + current.user) //H
++	if err != nil { //H
++		s.logger.ErrorContext(ctx, E.Cause(err, "MASQUE speed budget unavailable")) //H
++		request.Reject(http.StatusServiceUnavailable, nil) //H
++		return //H
++	} //H
++	defer current.speed.Close() //H
+ 	for _, pool := range s.pools {
+ 		address, allocated := pool.allocate(current.user)
+ 		if !allocated {
+@@ -453,6 +465,13 @@ func (s *serverSession) handleRouteAdvertisement(routes []AddressRange) error {
+ }
+ 
+ func (s *serverSession) handlePacket(buffer *buf.Buffer) {
++	if s.speed != nil { //H
++		if err := s.speed.Wait(s.session.ctx, 0, buffer.Len()); err != nil { //H
++			buffer.Release() //H
++			s.cancel(err) //H
++			return //H
++		} //H
++	} //H
+ 	source, destination, protocol, valid := packetAddresses(buffer.Bytes())
+ 	if !valid {
+ 		buffer.Release()
