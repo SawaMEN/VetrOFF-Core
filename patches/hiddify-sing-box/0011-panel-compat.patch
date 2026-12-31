@@ -163,22 +163,83 @@ index 0000000000000000000000000000000000000000..7985cc6b81cbdf5e051ec499c3f45f7e
 +}
 diff --git a/protocol/snell/vetroff_live_test.go b/protocol/snell/vetroff_live_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..54717866ad2b12f83a807204c6e3c8cec69fe364
+index 0000000000000000000000000000000000000000..18e1f9d1232af0a984f5597f155516607a5a7c9d
 --- /dev/null
 +++ b/protocol/snell/vetroff_live_test.go
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,75 @@
 +package snell
 +
 +import (
++	"context"
++	"net"
 +	"testing"
 +
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/log"
 +	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/auth"
++	N "github.com/sagernet/sing/common/network"
 +)
++
++type reloadRouter struct {
++	adapter.Router
++	streamUser, packetUser string
++}
++
++func (r *reloadRouter) RouteConnectionEx(_ context.Context, _ net.Conn, m adapter.InboundContext, onClose N.CloseHandlerFunc) {
++	r.streamUser = m.User
++	onClose(nil)
++}
++
++func (r *reloadRouter) RoutePacketConnectionEx(_ context.Context, _ N.PacketConn, m adapter.InboundContext, onClose N.CloseHandlerFunc) {
++	r.packetUser = m.User
++	onClose(nil)
++}
++
++type reloadPacket struct{ N.PacketConn }
++
++func (reloadPacket) Close() error { return nil }
 +
 +func TestVetrOFFSnellReload(t *testing.T) {
 +	h := &Inbound{quicProxy: &quicProxyServer{}, users: []option.SnellUser{{Name: "old"}}}
 +	if ok, err := h.UpdateLiveUsers(&option.SnellInboundOptions{Users: []option.SnellUser{{Name: "new"}}}); ok || err != nil {
 +		t.Fatal("replacing UDP and TCP users requires a new inbound")
++	}
++	for _, version := range []int{5, 6} {
++		opts := option.SnellInboundOptions{Version: version, PSK: "test-snell-psk", Users: []option.SnellUser{{Name: "old", UserKey: "old-key"}}}
++		router := new(reloadRouter)
++		created, err := NewInbound(t.Context(), router, log.NewNOPFactory().Logger(), "snell", opts)
++		if err != nil {
++			t.Fatal(err)
++		}
++		in := created.(*Inbound)
++		in.router = router
++		old, ok := in.hUsers.Find("old", "old-key")
++		if !ok {
++			t.Fatal("missing initial user")
++		}
++		opts.Users = []option.SnellUser{{Name: "new", UserKey: "new-key"}}
++		if updated, err := in.UpdateLiveUsers(&opts); err != nil || !updated {
++			t.Fatalf("v%d reload failed: %v", version, err)
++		}
++		id, ok := in.hUsers.Find("new", "new-key")
++		if !ok || id == old {
++			t.Fatal("a replacement user needs a fresh ID")
++		}
++		for _, user := range []int{old, id} {
++			ctx := auth.ContextWithUser(t.Context(), user)
++			client, peer := net.Pipe()
++			in.newConnection(ctx, client, adapter.InboundContext{}, nil)
++			client.Close()
++			peer.Close()
++			in.newPacketConnection(ctx, reloadPacket{}, adapter.InboundContext{}, nil)
++			if user == old && (router.streamUser != "" || router.packetUser != "") {
++				t.Fatal("removed user still routed")
++			}
++		}
++		if router.streamUser != "new" || router.packetUser != "new" {
++			t.Errorf("v%d new user failed to route: TCP %q, UDP %q", version, router.streamUser, router.packetUser)
++		}
 +	}
 +}
 diff --git a/protocol/tun/inbound.go b/protocol/tun/inbound.go

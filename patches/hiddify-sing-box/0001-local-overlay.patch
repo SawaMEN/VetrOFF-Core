@@ -5478,7 +5478,7 @@ index 2955c1347587d7454e3ba19d473d66e4d88e0fea..f34fcb492b10e3dfc3121a139e784d7d
  		return false, nil // without users it is another service
  	}
 diff --git a/protocol/snell/inbound.go b/protocol/snell/inbound.go
-index cf7a61274db394a9283e29dc933e90072bf39908..85ef5c25c817668de53fbc09c3cf2fb5c9015deb 100644
+index cf7a61274db394a9283e29dc933e90072bf39908..c356d00d955b191db0178e8d254e1d73b2400f93 100644
 --- a/protocol/snell/inbound.go
 +++ b/protocol/snell/inbound.go
 @@ -17,6 +17,7 @@ import (
@@ -5586,16 +5586,17 @@ index cf7a61274db394a9283e29dc933e90072bf39908..85ef5c25c817668de53fbc09c3cf2fb5
  func (h *Inbound) NewConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
  	err := h.hService().NewConnection(hWithTransport(adapter.WithContext(ctx, &metadata), conn), conn, metadata.Source, onClose) //H
  	if err != nil {
-@@ -172,7 +206,7 @@ func (h *Inbound) newConnection(ctx context.Context, conn net.Conn, metadata ada
+@@ -172,7 +206,8 @@ func (h *Inbound) newConnection(ctx context.Context, conn net.Conn, metadata ada
  	metadata.InboundType = h.Type()
  	if len(h.users) > 0 {
  		userIndex, loaded := auth.UserFromContext[int](ctx)
 -		if !loaded {
-+		if !loaded || userIndex < 0 || userIndex >= len(h.users) {
++		// Live user IDs can exceed the initial slice length. hEnter validates membership.
++		if !loaded || userIndex < 0 {
  			N.CloseOnHandshakeFailure(conn, onClose, os.ErrInvalid)
  			return
  		}
-@@ -184,9 +218,8 @@ func (h *Inbound) newConnection(ctx context.Context, conn net.Conn, metadata ada
+@@ -184,9 +219,8 @@ func (h *Inbound) newConnection(ctx context.Context, conn net.Conn, metadata ada
  		onClose = onEnd //H
  		if user == "" {
  			user = F.ToString(userIndex)
@@ -5606,16 +5607,17 @@ index cf7a61274db394a9283e29dc933e90072bf39908..85ef5c25c817668de53fbc09c3cf2fb5
  		h.logger.InfoContext(ctx, "[", user, "] inbound connection to ", metadata.Destination)
  	} else {
  		h.logger.InfoContext(ctx, "inbound connection to ", metadata.Destination)
-@@ -201,7 +234,7 @@ func (h *Inbound) newPacketConnection(ctx context.Context, conn N.PacketConn, me
+@@ -201,7 +235,8 @@ func (h *Inbound) newPacketConnection(ctx context.Context, conn N.PacketConn, me
  	metadata.UDPDisableDomainUnmapping = true
  	if len(h.users) > 0 {
  		userIndex, loaded := auth.UserFromContext[int](ctx)
 -		if !loaded {
-+		if !loaded || userIndex < 0 || userIndex >= len(h.users) {
++		// Live user IDs can exceed the initial slice length. hEnter validates membership.
++		if !loaded || userIndex < 0 {
  			N.CloseOnHandshakeFailure(conn, onClose, os.ErrInvalid)
  			return
  		}
-@@ -213,9 +246,8 @@ func (h *Inbound) newPacketConnection(ctx context.Context, conn N.PacketConn, me
+@@ -213,9 +248,8 @@ func (h *Inbound) newPacketConnection(ctx context.Context, conn N.PacketConn, me
  		onClose = onEnd //H
  		if user == "" {
  			user = F.ToString(userIndex)
