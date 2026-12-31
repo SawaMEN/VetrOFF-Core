@@ -12305,7 +12305,7 @@ index 0000000000000000000000000000000000000000..1efc41111068b2b85ba1f03f828db24a
 +	return p.PacketConn.WriteTo(b, d.UDPAddr())
 +}
 diff --git a/transport/trojan/service.go b/transport/trojan/service.go
-index 7f1803bb384bb0949e94fb3539325127842a4a67..2cfd31531b5c99f852fcb770157b869d71a2c40c 100644
+index 24926e634f0e52cb8a0a58ee2cf0d4810c38e1da..eb0b11ca4e44a9bf65d2b5bcbd33c45ac92d109b 100644
 --- a/transport/trojan/service.go
 +++ b/transport/trojan/service.go
 @@ -3,6 +3,7 @@ package trojan
@@ -12317,7 +12317,7 @@ index 7f1803bb384bb0949e94fb3539325127842a4a67..2cfd31531b5c99f852fcb770157b869d
  
  	"github.com/sagernet/sing/common/auth"
 @@ -64,8 +65,20 @@ func (s *Service[K]) NewConnection(ctx context.Context, conn net.Conn, source M.
- 	n, err := conn.Read(key[:])
+ 	n, err := hReadKey(conn, key[:]) //H: conn.Read gave less than the key when it came in pieces
  	if err != nil {
  		return err
 -	} else if n != KeyLength {

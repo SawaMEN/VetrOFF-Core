@@ -621,10 +621,10 @@ index d3cdb4b8619215f22f5f860bc00809f029185ea2..962ab02d68dd0db242ed514f614f981e
  	return s.statsService
  }
 diff --git a/experimental/v2rayapi/stats.go b/experimental/v2rayapi/stats.go
-index 6f38fdd2dc45a552b526c2275f04ce51ea716478..cd6b3a6c1c07ab99a5771cf37458a7e452be1a6c 100644
+index f2879fd63cfa181d0833441a3cda8b7ed535175c..f245d2c08da694861a6adb895e0fa14e5175793a 100644
 --- a/experimental/v2rayapi/stats.go
 +++ b/experimental/v2rayapi/stats.go
-@@ -265,6 +265,23 @@ func (s *StatsService) GetSysStats(ctx context.Context, request *SysStatsRequest
+@@ -267,6 +267,23 @@ func (s *StatsService) GetSysStats(ctx context.Context, request *SysStatsRequest
  	return response, nil
  }
  
@@ -744,10 +744,10 @@ index 0000000000000000000000000000000000000000..4bcec3be11b92840638cdcf1019bb18e
 +	}
 +}
 diff --git a/go.mod b/go.mod
-index 49bb66e3a2e293759b67c82159b736c434d644f8..d392d59b74539e82ca9f1355d10f4ca3b2f7b667 100644
+index 79ece3ad2268fa826d0351ffe5c16cdacef3ba6c..ab1091df2f34242ae0aff5cf82626082f04a7773 100644
 --- a/go.mod
 +++ b/go.mod
-@@ -139,6 +139,7 @@ require (
+@@ -141,6 +141,7 @@ require (
  	github.com/Psiphon-Labs/quic-go v0.0.0-20261123191126-dd96c1dca9f8 // indirect
  	github.com/Psiphon-Labs/utls v1.1.1-0.20260729134728-7a1fc711853d // indirect
  	github.com/RyuaNerin/go-krypto v1.3.0 // indirect
@@ -755,15 +755,15 @@ index 49bb66e3a2e293759b67c82159b736c434d644f8..d392d59b74539e82ca9f1355d10f4ca3
  	github.com/ajg/form v1.5.1 // indirect
  	github.com/anchore/go-lzo v0.1.0 // indirect
  	github.com/anmitsu/go-shlex v0.0.0-20200514113438-38f4b401e2be // indirect
-@@ -162,6 +163,7 @@ require (
+@@ -163,6 +164,7 @@ require (
+ 	github.com/dgryski/go-farm v0.0.0-20240924180020-3414d57e47da // indirect
  	github.com/dgryski/go-metro v0.0.0-20250106013310-edb8663e5e33 // indirect
  	github.com/ebitengine/purego v0.11.3 // indirect
- 	github.com/emmansun/gmsm v0.45.6 // indirect
 +	github.com/esrrhs/gohome v0.0.0-20260919145331-036124786531
  	github.com/florianl/go-nfqueue/v2 v2.1.0 // indirect
  	github.com/fsnotify/fsnotify v1.10.1 // indirect
  	github.com/fxamacker/cbor/v2 v2.9.3 // indirect
-@@ -202,6 +204,7 @@ require (
+@@ -201,6 +203,7 @@ require (
  	github.com/metacubex/randv2 v0.2.1-0.20260726125100-81aa96a9b1a5 // indirect
  	github.com/molecule-man/go-brrr v1.2.0 // indirect
  	github.com/mroth/weightedrand v1.0.0 // indirect
@@ -5463,11 +5463,25 @@ index 0000000000000000000000000000000000000000..19eddf7cce136c3f25b8668d9dd46182
 +	}
 +	return n, &net.IPAddr{IP: a.(*net.UDPAddr).IP}, nil
 +}
+diff --git a/protocol/snell/h_live_users.go b/protocol/snell/h_live_users.go
+index 2955c1347587d7454e3ba19d473d66e4d88e0fea..f34fcb492b10e3dfc3121a139e784d7dc8001ffd 100644
+--- a/protocol/snell/h_live_users.go
++++ b/protocol/snell/h_live_users.go
+@@ -54,6 +54,9 @@ func (h *Inbound) hEnter(ctx context.Context, number int, conn io.Closer, onClos
+ // UpdateLiveUsers implements adapter.LiveUsersInbound.
+ func (h *Inbound) UpdateLiveUsers(options any) (bool, error) {
+ 	users := options.(*option.SnellInboundOptions).Users
++	if h.quicProxy != nil {
++		return false, nil // Rebuild both transports together when the UDP key list changes.
++	}
+ 	if len(h.users) == 0 || len(users) == 0 {
+ 		return false, nil // without users it is another service
+ 	}
 diff --git a/protocol/snell/inbound.go b/protocol/snell/inbound.go
-index 2d9300742d3e04e0faa32f4a4a37816be15df578..39e523433575e5c2ebbc159513ec757b81dd58b1 100644
+index cf7a61274db394a9283e29dc933e90072bf39908..85ef5c25c817668de53fbc09c3cf2fb5c9015deb 100644
 --- a/protocol/snell/inbound.go
 +++ b/protocol/snell/inbound.go
-@@ -16,6 +16,7 @@ import (
+@@ -17,6 +17,7 @@ import (
  	"github.com/sagernet/sing-snell/snellv5"
  	"github.com/sagernet/sing-snell/snellv6"
  	"github.com/sagernet/sing/common/auth"
@@ -5475,7 +5489,7 @@ index 2d9300742d3e04e0faa32f4a4a37816be15df578..39e523433575e5c2ebbc159513ec757b
  	E "github.com/sagernet/sing/common/exceptions"
  	F "github.com/sagernet/sing/common/format"
  	"github.com/sagernet/sing/common/logger"
-@@ -31,11 +32,12 @@ var _ adapter.TCPInjectableInbound = (*Inbound)(nil)
+@@ -32,13 +33,14 @@ var _ adapter.TCPInjectableInbound = (*Inbound)(nil)
  
  type Inbound struct {
  	inbound.Adapter
@@ -5484,16 +5498,20 @@ index 2d9300742d3e04e0faa32f4a4a37816be15df578..39e523433575e5c2ebbc159513ec757b
 -	listener *listener.Listener
 -	service  snellprotocol.Service
 -	users    []option.SnellUser
+-	hUsers   *inbound.Users                        //H: names and connections, for a list that changes
+-	hNext    atomic.Pointer[snellprotocol.Service] //H: in place of service, for another list of users
 +	router    adapter.ConnectionRouterEx
 +	logger    logger.ContextLogger
 +	listener  *listener.Listener
-+	quicProxy *quicProxyServer
 +	service   snellprotocol.Service
 +	users     []option.SnellUser
++	hUsers    *inbound.Users                        //H: names and connections, for a list that changes
++	hNext     atomic.Pointer[snellprotocol.Service] //H: in place of service, for another list of users
++	quicProxy *quicProxyServer
  }
  
  func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.SnellInboundOptions) (adapter.Inbound, error) {
-@@ -55,6 +57,15 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
+@@ -57,6 +59,12 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
  			keyList[index] = []byte(user.UserKey)
  		}
  	}
@@ -5503,13 +5521,10 @@ index 2d9300742d3e04e0faa32f4a4a37816be15df578..39e523433575e5c2ebbc159513ec757b
 +	if options.QuicProxy {
 +		inbound.quicProxy = newQUICProxyServer(ctx, inbound.router, logger, tag, []byte(options.PSK), options.Users)
 +	}
-+	if options.QuicProxy && options.Version != 5 {
-+		return nil, E.New("snell: QUIC Proxy requires version 5")
-+	}
  	var err error
  	switch options.Version {
  	case 5:
-@@ -109,12 +120,18 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
+@@ -111,12 +119,18 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
  	if err != nil {
  		return nil, err
  	}
@@ -5533,7 +5548,7 @@ index 2d9300742d3e04e0faa32f4a4a37816be15df578..39e523433575e5c2ebbc159513ec757b
  	})
  	return inbound, nil
  }
-@@ -123,14 +140,33 @@ func (h *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+@@ -125,14 +139,34 @@ func (h *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
  	if stage != adapter.StartStateStart {
  		return nil
  	}
@@ -5544,6 +5559,7 @@ index 2d9300742d3e04e0faa32f4a4a37816be15df578..39e523433575e5c2ebbc159513ec757b
  		return err
  	}
 -	scope.Add(h.listener.Close)
++	scope.Add(h.Close)
 +	if h.quicProxy != nil {
 +		h.quicProxy.start(h.listener.PacketWriter())
 +	}
@@ -5568,9 +5584,9 @@ index 2d9300742d3e04e0faa32f4a4a37816be15df578..39e523433575e5c2ebbc159513ec757b
 +}
 +
  func (h *Inbound) NewConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
- 	err := h.service.NewConnection(adapter.WithContext(ctx, &metadata), conn, metadata.Source, onClose)
+ 	err := h.hService().NewConnection(hWithTransport(adapter.WithContext(ctx, &metadata), conn), conn, metadata.Source, onClose) //H
  	if err != nil {
-@@ -170,16 +206,15 @@ func (h *Inbound) newConnection(ctx context.Context, conn net.Conn, metadata ada
+@@ -172,7 +206,7 @@ func (h *Inbound) newConnection(ctx context.Context, conn net.Conn, metadata ada
  	metadata.InboundType = h.Type()
  	if len(h.users) > 0 {
  		userIndex, loaded := auth.UserFromContext[int](ctx)
@@ -5579,7 +5595,8 @@ index 2d9300742d3e04e0faa32f4a4a37816be15df578..39e523433575e5c2ebbc159513ec757b
  			N.CloseOnHandshakeFailure(conn, onClose, os.ErrInvalid)
  			return
  		}
- 		user := h.users[userIndex].Name
+@@ -184,9 +218,8 @@ func (h *Inbound) newConnection(ctx context.Context, conn net.Conn, metadata ada
+ 		onClose = onEnd //H
  		if user == "" {
  			user = F.ToString(userIndex)
 -		} else {
@@ -5589,7 +5606,7 @@ index 2d9300742d3e04e0faa32f4a4a37816be15df578..39e523433575e5c2ebbc159513ec757b
  		h.logger.InfoContext(ctx, "[", user, "] inbound connection to ", metadata.Destination)
  	} else {
  		h.logger.InfoContext(ctx, "inbound connection to ", metadata.Destination)
-@@ -194,16 +229,15 @@ func (h *Inbound) newPacketConnection(ctx context.Context, conn N.PacketConn, me
+@@ -201,7 +234,7 @@ func (h *Inbound) newPacketConnection(ctx context.Context, conn N.PacketConn, me
  	metadata.UDPDisableDomainUnmapping = true
  	if len(h.users) > 0 {
  		userIndex, loaded := auth.UserFromContext[int](ctx)
@@ -5598,7 +5615,8 @@ index 2d9300742d3e04e0faa32f4a4a37816be15df578..39e523433575e5c2ebbc159513ec757b
  			N.CloseOnHandshakeFailure(conn, onClose, os.ErrInvalid)
  			return
  		}
- 		user := h.users[userIndex].Name
+@@ -213,9 +246,8 @@ func (h *Inbound) newPacketConnection(ctx context.Context, conn N.PacketConn, me
+ 		onClose = onEnd //H
  		if user == "" {
  			user = F.ToString(userIndex)
 -		} else {
@@ -7778,11 +7796,28 @@ index 0000000000000000000000000000000000000000..0926ddf804edb0818b55d31355348c14
 +	p.mu.Unlock()
 +	return nil
 +}
+diff --git a/protocol/vless/h_live_users.go b/protocol/vless/h_live_users.go
+index 96d96c31871e8bb4aa24bd69d2bfbd7f772359f1..05be8e3f044be2115db74a0ce5ed0ab96e1fd5c4 100644
+--- a/protocol/vless/h_live_users.go
++++ b/protocol/vless/h_live_users.go
+@@ -34,6 +34,12 @@ func (h *Inbound) hSetUsers(numbers []int, users []option.VLESSUser) {
+ // UpdateLiveUsers implements adapter.LiveUsersInbound.
+ func (h *Inbound) UpdateLiveUsers(options any) (bool, error) {
+ 	users := options.(*option.VLESSInboundOptions).Users
++	if err := validateVLESSUserUUIDs(users); err != nil {
++		return false, err
++	}
++	if len(h.users) != 0 || common.Any(users, func(it option.VLESSUser) bool { return it.Reverse != nil }) {
++		return false, nil // The reverse handler and portal references use the initial user numbers.
++	}
+ 	if _, kernelTLS := h.tlsConfig.(*tls.KTlSServerConfig); kernelTLS && common.Any(users, func(it option.VLESSUser) bool {
+ 		return it.Flow != ""
+ 	}) {
 diff --git a/protocol/vless/inbound.go b/protocol/vless/inbound.go
-index 2ee8af9c3d9bf74022f53a989197c57fed2a9dd0..c9059debd3b1cff6a121f960bfe78ac136d7549a 100644
+index 4ab7dc7899e99ba18643110b6f04952a5eb9fd15..5a0c0907cfca81b5dee3080d5d7c62eb2dc5b0c3 100644
 --- a/protocol/vless/inbound.go
 +++ b/protocol/vless/inbound.go
-@@ -29,12 +29,27 @@ import (
+@@ -30,12 +30,27 @@ import (
  	"github.com/sagernet/sing/common/logger"
  	M "github.com/sagernet/sing/common/metadata"
  	N "github.com/sagernet/sing/common/network"
@@ -7810,7 +7845,15 @@ index 2ee8af9c3d9bf74022f53a989197c57fed2a9dd0..c9059debd3b1cff6a121f960bfe78ac1
  var _ adapter.TCPInjectableInbound = (*Inbound)(nil)
  
  type Inbound struct {
-@@ -52,6 +67,19 @@ type Inbound struct {
+@@ -44,6 +59,7 @@ type Inbound struct {
+ 	router     adapter.ConnectionRouterEx
+ 	logger     logger.ContextLogger
+ 	listener   *listener.Listener
++	users      []option.VLESSUser                 // Immutable portal lookup. Reverse lists require a listener rebuild.
+ 	hUsers     *inbound.Users                     //H: in place of users, for a list that changes
+ 	service    atomic.Pointer[vless.Service[int]] //H: another one for another list of users
+ 	tlsConfig  tls.ServerConfig
+@@ -53,6 +69,19 @@ type Inbound struct {
  }
  
  func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.VLESSInboundOptions) (adapter.Inbound, error) {
@@ -7830,10 +7873,10 @@ index 2ee8af9c3d9bf74022f53a989197c57fed2a9dd0..c9059debd3b1cff6a121f960bfe78ac1
  	inbound := &Inbound{
  		Adapter: inbound.NewAdapter(C.TypeVLESS, tag),
  		ctx:     ctx,
-@@ -72,6 +100,20 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
- 	}), common.Map(inbound.users, func(it option.VLESSUser) string {
- 		return it.Flow
- 	}))
+@@ -65,6 +94,23 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
+ 		return nil, err
+ 	}
+ 	service := vless.NewService[int](logger, adapter.NewUpstreamContextHandler(inbound.newConnectionEx, inbound.newPacketConnectionEx))
 +	if err := service.SetVisionTestseed(options.Testseed); err != nil {
 +		return nil, E.Cause(err, "invalid VLESS vision testseed")
 +	}
@@ -7847,11 +7890,23 @@ index 2ee8af9c3d9bf74022f53a989197c57fed2a9dd0..c9059debd3b1cff6a121f960bfe78ac1
 +			inbound.references = append(inbound.references, user.Reverse.Tag)
 +		}
 +	}
-+	service.SetReverseHandler(reverseUsers, inbound.newReverseConnection)
- 	inbound.service = service
++	if len(reverseUsers) > 0 {
++		inbound.users = options.Users
++		service.SetReverseHandler(reverseUsers, inbound.newReverseConnection)
++	}
+ 	inbound.service.Store(service)                                        //H
+ 	inbound.hSetUsers(inbound.hNumberUsers(options.Users), options.Users) //H
  	if options.TLS != nil {
- 		inbound.tlsConfig, err = tls.NewServerWithOptions(tls.ServerOptions{
-@@ -124,6 +166,22 @@ func (h *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+@@ -83,7 +129,7 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
+ 			return nil, err
+ 		}
+ 		if options.TLS.Reality != nil && options.TLS.Reality.Enabled && options.TLS.Reality.Handshake.Detour.Tag != "" {
+-			inbound.references = []string{options.TLS.Reality.Handshake.Detour.Tag}
++			inbound.references = append(inbound.references, options.TLS.Reality.Handshake.Detour.Tag)
+ 		}
+ 	}
+ 	if options.Transport != nil {
+@@ -118,6 +164,22 @@ func (h *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
  	if stage != adapter.StartStateStart {
  		return nil
  	}
@@ -7874,7 +7929,7 @@ index 2ee8af9c3d9bf74022f53a989197c57fed2a9dd0..c9059debd3b1cff6a121f960bfe78ac1
  	if h.decryption != nil {
  		scope.Add(func() error {
  			h.decryption.Close()
-@@ -147,6 +205,9 @@ func (h *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+@@ -141,6 +203,9 @@ func (h *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
  	}
  	scope.Add(h.transport.Close)
  	scope.Add(h.listener.Close)
@@ -7884,7 +7939,7 @@ index 2ee8af9c3d9bf74022f53a989197c57fed2a9dd0..c9059debd3b1cff6a121f960bfe78ac1
  	if common.Contains(h.transport.Network(), N.NetworkTCP) {
  		tcpListener, err := h.listener.ListenTCP()
  		if err != nil {
-@@ -304,10 +365,6 @@ func parseServerDecryption(raw string) (serverDecryptionConfig, error) {
+@@ -306,10 +371,6 @@ func parseServerDecryption(raw string) (serverDecryptionConfig, error) {
  		if segment == "" {
  			return cfg, E.New("invalid empty segment in decryption string")
  		}

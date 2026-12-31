@@ -1,8 +1,8 @@
 diff --git a/go.mod b/go.mod
-index e624e8c23cc4f57333c85f0bf2d0622b49cb3706..a2a738d4d09182d1b151a3c5333b01aa0fcc9b9c 100644
+index 1d28ed347c7cd93bfb809f63984a2dfb699b08b6..cf4bd0995c49cf8ae3b7122eaab748b207f29c9a 100644
 --- a/go.mod
 +++ b/go.mod
-@@ -372,7 +372,7 @@ require (
+@@ -368,7 +368,7 @@ require (
  
  // replace github.com/sagernet/sing-box => github.com/hiddify/hiddify-sing-box v1.13.0-rc.2.0.20260209222802-dd10a2129de7
  

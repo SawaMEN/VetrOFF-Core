@@ -376,7 +376,7 @@ index 0000000000000000000000000000000000000000..6405d69cf92326cf993e35065dd9d0d2
 +	t.Fatal("missing Psiphon")
 +}
 diff --git a/v2/config/builder.go b/v2/config/builder.go
-index f51f296058f87e99aa897a2a2e2589360257888e..68d71569aa8e457111ccc23ad00cc40e136f7847 100644
+index 626127febf30342dc5d92603c269d99876100a65..f8bd49b7fe5b7a4d039fa7850c2f828b1de6e367 100644
 --- a/v2/config/builder.go
 +++ b/v2/config/builder.go
 @@ -8,6 +8,7 @@ import (
@@ -387,23 +387,11 @@ index f51f296058f87e99aa897a2a2e2589360257888e..68d71569aa8e457111ccc23ad00cc40e
  	"strconv"
  	"strings"
  	sync "sync"
-@@ -92,6 +93,7 @@ const (
- )
- 
- var (
-+	buildConfigMu            sync.Mutex
- 	OutboundMainDetour       = OutboundSelectTag
- 	OutboundWARPConfigDetour = OutboundDirectFragmentTag
- 	PredefinedOutboundTags   = []string{OutboundDirectTag, OutboundBypassTag, OutboundSelectTag, OutboundURLTestTag, OutboundRoundRobinTag, OutboundDirectFragmentTag, ChainExtraSecurityTag, ChainUnblockerTag}
-@@ -99,7 +101,44 @@ var (
+@@ -100,7 +101,40 @@ var (
  
  // TODO include selectors
  func BuildConfig(ctx context.Context, hopts *HiddifyOptions, inputOpt *ReadOptions) (*option.Options, error) {
 -	ipv6Only := !hostHasIPv4()
-+	// Legacy route targets are package globals. Serialize complete snapshots,
-+	// including the secondary stage, until they move into a builder instance.
-+	buildConfigMu.Lock()
-+	defer buildConfigMu.Unlock()
 +	if err := ctx.Err(); err != nil {
 +		return nil, err
 +	}
@@ -441,7 +429,7 @@ index f51f296058f87e99aa897a2a2e2589360257888e..68d71569aa8e457111ccc23ad00cc40e
  	hopts = forIPv6OnlyHost(hopts, ipv6Only)
  	hopts, err := forRouterMode(hopts)
  	if err != nil {
-@@ -124,6 +163,9 @@ func BuildConfig(ctx context.Context, hopts *HiddifyOptions, inputOpt *ReadOptio
+@@ -125,6 +159,9 @@ func BuildConfig(ctx context.Context, hopts *HiddifyOptions, inputOpt *ReadOptio
  
  	setLog(&options, hopts)
  	setCertificateStore(&options, input, hopts)
@@ -451,7 +439,7 @@ index f51f296058f87e99aa897a2a2e2589360257888e..68d71569aa8e457111ccc23ad00cc40e
  	if err := setInbound(&options, hopts); err != nil {
  		return nil, err
  	}
-@@ -133,6 +175,9 @@ func BuildConfig(ctx context.Context, hopts *HiddifyOptions, inputOpt *ReadOptio
+@@ -134,6 +171,9 @@ func BuildConfig(ctx context.Context, hopts *HiddifyOptions, inputOpt *ReadOptio
  	if err := setOutbounds(ctx, &options, input, inputOpt.Helpers, hopts, &staticIPs); err != nil {
  		return nil, err
  	}
@@ -461,7 +449,7 @@ index f51f296058f87e99aa897a2a2e2589360257888e..68d71569aa8e457111ccc23ad00cc40e
  	KeepInItsPlace(ctx, &options)
  	if err := setDns(&options, hopts, &staticIPs); err != nil {
  		return nil, err
-@@ -141,10 +186,41 @@ func BuildConfig(ctx context.Context, hopts *HiddifyOptions, inputOpt *ReadOptio
+@@ -142,10 +182,41 @@ func BuildConfig(ctx context.Context, hopts *HiddifyOptions, inputOpt *ReadOptio
  	if err := setRoutingOptions(&options, hopts); err != nil {
  		return nil, err
  	}
@@ -483,7 +471,7 @@ index f51f296058f87e99aa897a2a2e2589360257888e..68d71569aa8e457111ccc23ad00cc40e
 +			}},
 +			{Type: C.RuleTypeDefault, DefaultOptions: option.DefaultRule{
 +				RawDefaultRule: option.RawDefaultRule{Inbound: []string{InboundTUNTag}},
-+				RuleAction:     option.RuleAction{Action: C.RuleActionTypeRoute, RouteOptions: option.RouteActionOptions{Outbound: option.OutboundReference{Tag: OutboundMainDetour}}},
++				RuleAction:     option.RuleAction{Action: C.RuleActionTypeRoute, RouteOptions: option.RouteActionOptions{Outbound: option.OutboundReference{Tag: hopts.mainDetour()}}},
 +			}},
 +		}, options.Route.Rules...)
 +		options.DNS.Rules = append([]option.DNSRule{{Type: C.RuleTypeDefault, DefaultOptions: option.DefaultDNSRule{
@@ -504,7 +492,7 @@ index f51f296058f87e99aa897a2a2e2589360257888e..68d71569aa8e457111ccc23ad00cc40e
  	return &options, nil
  }
  
-@@ -237,6 +313,10 @@ func setOutbounds(ctx context.Context, options *option.Options, input *option.Op
+@@ -234,6 +305,10 @@ func setOutbounds(ctx context.Context, options *option.Options, input *option.Op
  		if isLeftOutbound(out) || withoutWay[out.Tag] {
  			continue
  		}
@@ -515,7 +503,7 @@ index f51f296058f87e99aa897a2a2e2589360257888e..68d71569aa8e457111ccc23ad00cc40e
  		// read before patching: the app's own fragment setting would make every direct look
  		// fragmented
  		plainDirect := isPlainDirect(out)
-@@ -266,6 +346,9 @@ func setOutbounds(ctx context.Context, options *option.Options, input *option.Op
+@@ -263,6 +338,9 @@ func setOutbounds(ctx context.Context, options *option.Options, input *option.Op
  	}
  
  	for _, end := range input.Endpoints {
@@ -525,7 +513,7 @@ index f51f296058f87e99aa897a2a2e2589360257888e..68d71569aa8e457111ccc23ad00cc40e
  		if contains(PredefinedOutboundTags, end.Tag) {
  			continue
  		}
-@@ -351,7 +434,21 @@ func setOutbounds(ctx context.Context, options *option.Options, input *option.Op
+@@ -350,7 +428,21 @@ func setOutbounds(ctx context.Context, options *option.Options, input *option.Op
  		Tag:     OutboundRoundRobinTag,
  		Options: balanceGroupOptions(opt, balancerTags), // the user's goal, see auto_mode.go
  	}
@@ -547,7 +535,7 @@ index f51f296058f87e99aa897a2a2e2589360257888e..68d71569aa8e457111ccc23ad00cc40e
  		if tailnetTag(endpoints) != "" {
  			return fmt.Errorf("profile has no usable outbound: its Tailscale endpoint has no exit_node, so it reaches only the tailnet; add a proxy or set exit_node")
  		}
-@@ -387,7 +484,7 @@ func setOutbounds(ctx context.Context, options *option.Options, input *option.Op
+@@ -386,7 +478,7 @@ func setOutbounds(ctx context.Context, options *option.Options, input *option.Op
  		Options: &option.SelectorOutboundOptions{
  			Outbounds:                 option.OutboundReferences(selectorTags...),
  			Default:                   option.OutboundReference{Tag: defaultSelect},
@@ -556,7 +544,7 @@ index f51f296058f87e99aa897a2a2e2589360257888e..68d71569aa8e457111ccc23ad00cc40e
  		},
  	}
  	outbounds = append([]option.Outbound{selector}, outbounds...)
-@@ -443,7 +540,7 @@ func setExperimental(options *option.Options, hopt *HiddifyOptions) {
+@@ -442,7 +534,7 @@ func setExperimental(options *option.Options, hopt *HiddifyOptions) {
  			hopt.ConnectionTestUrls = []string{hopt.ConnectionTestUrl}
  		}
  	}
@@ -565,7 +553,7 @@ index f51f296058f87e99aa897a2a2e2589360257888e..68d71569aa8e457111ccc23ad00cc40e
  		if hopt.ClashApiSecret == "" {
  			hopt.ClashApiSecret = defaultClashApiSecret()
  		}
-@@ -451,19 +548,12 @@ func setExperimental(options *option.Options, hopt *HiddifyOptions) {
+@@ -450,19 +542,12 @@ func setExperimental(options *option.Options, hopt *HiddifyOptions) {
  			UnifiedDelay: &option.UnifiedDelayOptions{
  				Enabled: true,
  			},
@@ -587,7 +575,7 @@ index f51f296058f87e99aa897a2a2e2589360257888e..68d71569aa8e457111ccc23ad00cc40e
  				StoreFakeIP: hopt.EnableFakeDNS,
  			},
  
-@@ -493,6 +583,9 @@ func setExperimental(options *option.Options, hopt *HiddifyOptions) {
+@@ -495,6 +580,9 @@ func setExperimental(options *option.Options, hopt *HiddifyOptions) {
  				},
  			},
  		}
@@ -597,7 +585,7 @@ index f51f296058f87e99aa897a2a2e2589360257888e..68d71569aa8e457111ccc23ad00cc40e
  	}
  	setProcs(options)
  }
-@@ -656,8 +749,20 @@ var (
+@@ -659,8 +747,20 @@ var (
  	hostHasIPv6         = kernelHasIPv6
  )
  
@@ -619,7 +607,7 @@ index f51f296058f87e99aa897a2a2e2589360257888e..68d71569aa8e457111ccc23ad00cc40e
  	if hopt.EnableTun {
  		// Left out of the TUN's routes: sing-tun subtracts them (and with auto_redirect skips them
  		// in nftables, for a router's whole network too), and the platform tunnels (Android,
-@@ -682,6 +787,20 @@ func setInbound(options *option.Options, hopt *HiddifyOptions) error {
+@@ -685,6 +785,20 @@ func setInbound(options *option.Options, hopt *HiddifyOptions) error {
  			// GSO:                    runtime.GOOS != "windows",
  
  		}
@@ -640,7 +628,7 @@ index f51f296058f87e99aa897a2a2e2589360257888e..68d71569aa8e457111ccc23ad00cc40e
  		tunInbound := option.Inbound{
  			Type: C.TypeTun,
  			Tag:  InboundTUNTag,
-@@ -703,7 +822,7 @@ func setInbound(options *option.Options, hopt *HiddifyOptions) error {
+@@ -706,7 +820,7 @@ func setInbound(options *option.Options, hopt *HiddifyOptions) error {
  		// both families, always (see TunAddresses), unless the kernel has no IPv6 at all: adding
  		// the IPv6 address then fails the start, and there is no IPv6 traffic to keep in the tunnel
  		opts.Address = append([]netip.Prefix(nil), TunAddresses...)
@@ -649,7 +637,7 @@ index f51f296058f87e99aa897a2a2e2589360257888e..68d71569aa8e457111ccc23ad00cc40e
  			opts.Address = opts.Address[:0]
  			for _, prefix := range TunAddresses {
  				if prefix.Addr().Is4() {
-@@ -717,6 +836,9 @@ func setInbound(options *option.Options, hopt *HiddifyOptions) error {
+@@ -720,6 +834,9 @@ func setInbound(options *option.Options, hopt *HiddifyOptions) error {
  
  	}
  
@@ -1016,10 +1004,10 @@ index 0000000000000000000000000000000000000000..0c10e8a762c96d7f7b920dcf3cb60c25
 +	t.Fatal("TUN inbound was not generated")
 +}
 diff --git a/v2/config/chain.go b/v2/config/chain.go
-index 6ac88ae37b2986e65df7c36b0e6806137f5f42b3..493bdfe1764694f4bddd782b92aeb8bb5a096f75 100644
+index e37309808bcafd78335ba2a81b90d4b0d36dcae0..a427669b01d786f1fc92607b870dc002a685a272 100644
 --- a/v2/config/chain.go
 +++ b/v2/config/chain.go
-@@ -331,6 +331,61 @@ func IsChainUnblockerTag(tag string) bool {
+@@ -334,6 +334,61 @@ func IsChainUnblockerTag(tag string) bool {
  		strings.Contains(tag, chainProfileMemberSep+ChainUnblockerPrefix+" · ")
  }
  
@@ -1081,7 +1069,7 @@ index 6ac88ae37b2986e65df7c36b0e6806137f5f42b3..493bdfe1764694f4bddd782b92aeb8bb
  // setChainHop adds the active chain hop and routes the main profile through it:
  //   - extra security: the hop dials through the main selector and all traffic enters the hop
  //   - unblocker: the hop dials directly and every main outbound/endpoint dials through the hop
-@@ -800,6 +855,10 @@ func chainPsiphonMode(chainStatus string, psiphon ChainPsiphonOptions) option.Ps
+@@ -802,6 +857,10 @@ func chainPsiphonMode(chainStatus string, psiphon ChainPsiphonOptions) option.Ps
  		ProtocolMode:                strings.ToLower(strings.TrimSpace(psiphon.ProtocolMode)),
  		ObfuscatedServerListRootURL: strings.TrimSpace(psiphon.OSLRootURL),
  	}
@@ -1208,10 +1196,10 @@ index 0000000000000000000000000000000000000000..5177a72fa2f7f54c9e03accd1aff56b6
 +}
 diff --git a/v2/config/chain_stage.go b/v2/config/chain_stage.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..e496bbba8ef8cafb6eee84f3d156a5b1dbfe1ad6
+index 0000000000000000000000000000000000000000..7eff2c8574fca4b1cfc9a35d6202493b52142da9
 --- /dev/null
 +++ b/v2/config/chain_stage.go
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,194 @@
 +package config
 +
 +import (
@@ -1300,13 +1288,9 @@ index 0000000000000000000000000000000000000000..e496bbba8ef8cafb6eee84f3d156a5b1
 +		}
 +	}
 +
-+	// setOutbounds still uses the legacy builder globals. Save them around the
-+	// secondary group so the main route and DNS retain their intended target.
-+	main, warp := OutboundMainDetour, OutboundWARPConfigDetour
 +	var extra option.Options
 +	ips := make(map[string][]string)
 +	err := setOutbounds(ctx, &extra, input, nil, stageOptions, &ips)
-+	OutboundMainDetour, OutboundWARPConfigDetour = main, warp
 +	if err != nil {
 +		return fmt.Errorf("chain stage: %w", err)
 +	}
@@ -1350,9 +1334,7 @@ index 0000000000000000000000000000000000000000..e496bbba8ef8cafb6eee84f3d156a5b1
 +		}
 +	}
 +	stageTag := rename(OutboundSelectTag)
-+	if stage.Direction == "extra_security" {
-+		OutboundMainDetour = stageTag
-+	} else {
++	if stage.Direction == "unblocker" {
 +		identity := func(tag string) string { return tag }
 +		for i := range built.Outbounds {
 +			out := &built.Outbounds[i]
@@ -2151,6 +2133,20 @@ index 0000000000000000000000000000000000000000..7dadca9d43bf02d2c342064047de828d
 +		}
 +	}
 +}
+diff --git a/v2/config/default_outbound.go b/v2/config/default_outbound.go
+index bf807cd4b62e0b4bdcfa16efeda5802775738230..56a4264e014aaa134a2a619771c68ddca09639d0 100644
+--- a/v2/config/default_outbound.go
++++ b/v2/config/default_outbound.go
+@@ -11,6 +11,9 @@ const (
+ )
+ 
+ func (hopt *HiddifyOptions) mainDetour() string {
++	if hopt.ChainStage != nil && hopt.ChainStage.Direction == "extra_security" {
++		return chainPrefix + OutboundSelectTag
++	}
+ 	if hopt.ChainStatus == ChainStatusExtraSecurity {
+ 		return ChainHopTag(ChainStatusExtraSecurity, hopt.ExtraSecurity.Mode)
+ 	}
 diff --git a/v2/config/device_reach_test.go b/v2/config/device_reach_test.go
 index 37f216531e1cd68ca97aa4ef10103ef66070f6da..0d930222afe41cbaf1d6480815186beeea9c1f75 100644
 --- a/v2/config/device_reach_test.go
@@ -2585,7 +2581,7 @@ index 0000000000000000000000000000000000000000..db461eacda2d9bd2fb5d878ee597319c
 +}
 diff --git a/v2/config/handbook_routing.go b/v2/config/handbook_routing.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..e8824880f83ffd8d3f4d96e5be2cb415bcfa3ec1
+index 0000000000000000000000000000000000000000..3fd8b336f3b06272805bf740500992f33888b848
 --- /dev/null
 +++ b/v2/config/handbook_routing.go
 @@ -0,0 +1,76 @@
@@ -2612,7 +2608,7 @@ index 0000000000000000000000000000000000000000..e8824880f83ffd8d3f4d96e5be2cb415
 +		enabled                         bool
 +		host, tag, sites, outbound, dns string
 +	}{
-+		{h.HandbookProxy, "iplist.my-handbook.ru", "handbook-proxy", h.HandbookProxySites, OutboundMainDetour, DNSRemoteTag},
++		{h.HandbookProxy, "iplist.my-handbook.ru", "handbook-proxy", h.HandbookProxySites, h.mainDetour(), DNSRemoteTag},
 +		{h.HandbookDirect, "ru-iplist.my-handbook.ru", "handbook-direct", h.HandbookDirectSites, OutboundDirectTag, DNSMultiDirectTag},
 +	} {
 +		if !source.enabled {
@@ -2817,7 +2813,7 @@ index 0000000000000000000000000000000000000000..52301b811e22300f6da2e50fd4635b40
 +	return "https://" + host + "/?" + q.Encode()
 +}
 diff --git a/v2/config/hiddify_option.go b/v2/config/hiddify_option.go
-index c6240ec4eadad3b7734cb996929ee85320ca72a8..49247b26e76fe23c83b68a4fecb41586f68aae0c 100644
+index 252389d01282fe698c8626df39b16cae8cc3fec5..e08d66126ef4f6431b18c3be06462e246128d2c2 100644
 --- a/v2/config/hiddify_option.go
 +++ b/v2/config/hiddify_option.go
 @@ -18,14 +18,38 @@ const (
@@ -2867,7 +2863,7 @@ index c6240ec4eadad3b7734cb996929ee85320ca72a8..49247b26e76fe23c83b68a4fecb41586
  	// FindProcess makes the route look for the program of each connection, which the connection
  	// list (ConnectionsListener) shows. It costs a lookup per connection, so it is off by default.
  	// Not overridable: a subscription must not make the core watch which programs connect.
-@@ -168,9 +192,7 @@ type InboundOptions struct {
+@@ -179,9 +203,7 @@ type InboundOptions struct {
  	// LanSharingPort is the port the local network uses while the VPN is shared with it, apart from
  	// this device's own (MixedPort), and asking for ProxySecret (see proxyListeners).
  	LanSharingPort uint16 `json:"lan-sharing-port,omitempty"`
@@ -2878,7 +2874,7 @@ index c6240ec4eadad3b7734cb996929ee85320ca72a8..49247b26e76fe23c83b68a4fecb41586
  	// LocalProxyAuth makes the local port ask for ProxySecret as well. Off by default: browsers can not
  	// send a SOCKS5 password, nor can a system proxy, which never asks for it.
  	LocalProxyAuth bool `json:"local-proxy-auth,omitempty"`
-@@ -424,12 +446,12 @@ func setOverridableFields(v reflect.Value, t reflect.Type, overrides map[string]
+@@ -440,12 +462,12 @@ func setOverridableFields(v reflect.Value, t reflect.Type, overrides map[string]
  						parsedValue = reflect.ValueOf(boolVal)
  					}
  				case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:

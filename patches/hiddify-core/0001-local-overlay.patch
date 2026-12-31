@@ -149,10 +149,10 @@ index 0000000000000000000000000000000000000000..85fbf814adf8abcdeb7413697266feb8
 +	}
 +}
 diff --git a/cmd/cmd_sing_run.go b/cmd/cmd_sing_run.go
-index 55b4ac64f25702116f86dcd4ca9ec297dff5ba05..635637bf9fef228936cfe8b380d5de5844205e8a 100644
+index 0a9894dfe271f4bb5234cfe677ac44da03a3c61c..e3f084cbbe5b4eec6cbd24f51f0dfe85f7283912 100644
 --- a/cmd/cmd_sing_run.go
 +++ b/cmd/cmd_sing_run.go
-@@ -109,6 +109,29 @@ func readConfig() ([]*OptionsEntry, error) {
+@@ -143,6 +143,29 @@ func readConfig() ([]*OptionsEntry, error) {
  }
  
  func readConfigAndMerge() (option.Options, error) {
