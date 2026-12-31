@@ -52,6 +52,9 @@ apply_series() {
   if [[ "$actual" != "$base" ]]; then
     git -C "$path" fetch --quiet --depth=1 origin "$base" || return 1
     args+=(--3way)
+    if [[ "$name" == hiddify-core ]]; then
+      args+=(--exclude=v2/hcore/hcore.pb.go --exclude=v2/hcore/hcore_service.pb.go --exclude=v2/hcore/hcore_service_grpc.pb.go)
+    fi
   fi
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ -z "$line" || "$line" == \#* ]] && continue
@@ -59,11 +62,21 @@ apply_series() {
     patch="$ROOT/patches/$name/$line"
     echo "Applying $name/$line"
     if ! git -C "$path" apply "${args[@]}" "$patch" 2>&1 | tee -a "$log"; then
+      # Adjacent module edits can conflict even when the changed modules
+      # are disjoint. Only reconcile those cases in unpinned upstream jobs.
+      if [[ "${VETROFF_SOURCE_MODE:-locked}" == upstream && "$actual" != "$base" ]] &&
+         (cd "$path" && python3 "$ROOT/scripts/resolve-upstream-modules.py") 2>&1 | tee -a "$log"; then
+        echo "Reconciled independent Go module updates in $name/$line"
+        continue
+      fi
       echo "Could not apply $name/$line to $actual" >&2
       git -C "$path" diff --name-only --diff-filter=U >&2
       return 1
     fi
   done < "$series"
+  if [[ "$name" == hiddify-core && "$actual" != "$base" ]]; then
+    bash "$ROOT/scripts/generate-upstream-hcore.sh" 2>&1 | tee -a "$log" || return 1
+  fi
 }
 
 verify_patched_tree() {

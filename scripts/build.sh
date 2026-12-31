@@ -80,6 +80,7 @@ PROVENANCE
 } >> "$DIST/$name.sources.txt"
 if [[ "$GOOS/$GOARCH" == linux/amd64 && "$(uname -sm)" == 'Linux x86_64' ]]; then
   if [[ "$VETROFF_NAIVE" == 1 ]]; then
+    test "$("$DIST/$name" --xui-speed-broker-version)" = 'xui-speed-broker-v1'
     printf '%s\n' '{"outbounds":[{"type":"naive","tag":"cronet-check","server":"127.0.0.1","server_port":443,"username":"build-check","password":"build-check","tls":{"enabled":true}}]}' > "$DIST/$name.bundle/naive-check.json"
     (cd "$DIST/$name.bundle" && LD_LIBRARY_PATH="$PWD${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "./$name" check -c naive-check.json)
   fi
