@@ -69,6 +69,8 @@ verify_prepared_sources() {
   assert_sha "$WORK" "$CORE_SHA"
   assert_sha "$WORK/hiddify-sing-box" "$SING_SHA"
   assert_sha "$WORK/ray2sing" "$RAY_SHA"
+  assert_sha "$WORK/hiddify-sing-box/replace/sing-tun" "$SING_TUN_SHA"
+  assert_source_tree "$WORK/hiddify-sing-box/replace/sing-tun" "$SING_TUN_TREE"
   assert_sha "$WORK/hiddify-sing-box/replace/sing-vmess" "$SING_VMESS_SHA"
   assert_sha "$WORK/third_party/xray-core" "$XRAY_SHA"
   assert_source_tree "$WORK/third_party/xray-core" "$XRAY_TREE"

@@ -128,6 +128,14 @@ ray_tree=$(verify_patched_tree "$WORK/ray2sing" "$ray" "$RAY_SHA" "$RAY_TREE")
 git -C "$WORK/hiddify-sing-box" -c 'url.https://github.com/.insteadOf=git@github.com:' \
   submodule update --init --recursive --depth 1 --jobs 4
 
+# Keep explicit TPROXY marks throughout setup, restart and cleanup.
+tun="$WORK/hiddify-sing-box/replace/sing-tun"
+tun_base=$(< "$ROOT/patches/sing-tun/base-revision")
+tun_expected=$(< "$ROOT/patches/sing-tun/expected-tree")
+assert_sha "$tun" "$tun_base"
+apply_series sing-tun "$tun" "$tun_base" "$tun_base"
+tun_tree=$(verify_patched_tree "$tun" "$tun_base" "$tun_base" "$tun_expected")
+
 # The reverse VLESS and Vision extensions live on the upstream sing-vmess pin.
 vmess="$WORK/hiddify-sing-box/replace/sing-vmess"
 vmess_base=$(< "$ROOT/patches/sing-vmess/base-revision")
@@ -154,6 +162,8 @@ RAY_SHA=$ray
 CORE_TREE=$core_tree
 SING_TREE=$sing_tree
 RAY_TREE=$ray_tree
+SING_TUN_SHA=$tun_base
+SING_TUN_TREE=$tun_tree
 SING_VMESS_SHA=$vmess_base
 SING_VMESS_TREE=$vmess_tree
 XRAY_SHA=$xray_base

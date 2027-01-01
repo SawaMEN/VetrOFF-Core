@@ -149,6 +149,10 @@ replace_once('return instance, cancel, nil', '''return &adaptiveInstance{
         },
     }, cancel, nil''')
 replace_once('func serve(instance *box.Box,', 'func serve(instance *adaptiveInstance,')
+# In-place reload only updates the Box. With a local adaptive policy, use
+# the restart path to re-read the policy and reattach the selector and MUX.
+replace_once('if !starting && hotReload(instance) {',
+             'if !starting && adaptivePolicyPath == "" && hotReload(instance.Box) {')
 p.write_text(s)
 p = pathlib.Path(sys.argv[4])
 s = p.read_text()

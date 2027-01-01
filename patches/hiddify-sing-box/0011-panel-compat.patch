@@ -1,0 +1,286 @@
+diff --git a/common/tls/utls_client.go b/common/tls/utls_client.go
+index cca0556894f17816b4e7af1d4f26c53ee7b47898..eb644046e1d03bba8564b963725234626055cc52 100644
+--- a/common/tls/utls_client.go
++++ b/common/tls/utls_client.go
+@@ -384,6 +384,15 @@ func uTLSClientHelloID(name string) (utls.ClientHelloID, error) {
+ 	switch strings.ToLower(name) { //H: in any case, as Xray
+ 	case "chrome_psk", "chrome_psk_shuffle", "chrome_padding_psk_shuffle", "chrome_pq", "chrome_pq_psk":
+ 		fallthrough
++	case "chrome_133", "chrome_155":
++		// 0.1.2 normalized both standalone aliases to Chrome 155.
++		return hChromeFingerprint, nil
++	case "firefox_148":
++		return utls.HelloFirefox_148, nil
++	case "safari_26_3":
++		return utls.HelloSafari_26_3, nil
++	case "randomizednoalpn":
++		return utls.HelloRandomizedNoALPN, nil
+ 	case "chrome", "":
+ 		return hChromeFingerprint, nil //H: Chrome 155, as Xray
+ 	case "firefox":
+diff --git a/common/tls/vetroff_aliases_test.go b/common/tls/vetroff_aliases_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..127d4b0c0530b6ac3a2b63b6ffae23b3802d5b56
+--- /dev/null
++++ b/common/tls/vetroff_aliases_test.go
+@@ -0,0 +1,22 @@
++//go:build with_utls
++
++package tls
++
++import "testing"
++
++func TestVetrOFFLegacyFingerprints(t *testing.T) {
++	for name, canonical := range map[string]string{
++		"chrome_133": "hellochrome_155", "chrome_155": "hellochrome_155",
++		"firefox_148": "hellofirefox_148", "safari_26_3": "hellosafari_26_3",
++		"randomizednoalpn": "hellorandomizednoalpn",
++	} {
++		got, err := uTLSClientHelloID(name)
++		want, canonicalErr := uTLSClientHelloID(canonical)
++		if err != nil || canonicalErr != nil || got.Client != want.Client || got.Version != want.Version {
++			t.Errorf("%s = %v (%v), want %v (%v)", name, got, err, want, canonicalErr)
++		}
++	}
++	if _, err := uTLSClientHelloID("invalid_browser"); err == nil {
++		t.Fatal("unknown alias accepted")
++	}
++}
+diff --git a/experimental/libbox/redirect.go b/experimental/libbox/redirect.go
+index 856be8a80ad1ae436dc1ba88b86dd1db0676269c..85a910792ff6f2fcfbba7cd1c28f17d6a42f4862 100644
+--- a/experimental/libbox/redirect.go
++++ b/experimental/libbox/redirect.go
+@@ -24,6 +24,7 @@ type autoRedirectOptions struct {
+ 	AutoRedirectInputMark    uint32                 `json:"auto_redirect_input_mark,omitempty"`
+ 	AutoRedirectOutputMark   uint32                 `json:"auto_redirect_output_mark,omitempty"`
+ 	AutoRedirectResetMark    uint32                 `json:"auto_redirect_reset_mark,omitempty"`
++	AutoRedirectTProxyMark   uint32                 `json:"auto_redirect_tproxy_mark,omitempty"`
+ 	AutoRedirectNFQueue      uint16                 `json:"auto_redirect_nfqueue,omitempty"`
+ 	ExcludeMPTCP             bool                   `json:"exclude_mptcp,omitempty"`
+ 	Inet4LoopbackAddress     []netip.Addr           `json:"inet4_loopback_address,omitempty"`
+@@ -58,6 +59,7 @@ func encodeAutoRedirectOptions(options adapter.AutoRedirectOptions) ([]byte, err
+ 		AutoRedirectInputMark:    tunOptions.AutoRedirectInputMark,
+ 		AutoRedirectOutputMark:   tunOptions.AutoRedirectOutputMark,
+ 		AutoRedirectResetMark:    tunOptions.AutoRedirectResetMark,
++		AutoRedirectTProxyMark:   tunOptions.AutoRedirectTProxyMark,
+ 		AutoRedirectNFQueue:      tunOptions.AutoRedirectNFQueue,
+ 		ExcludeMPTCP:             tunOptions.ExcludeMPTCP,
+ 		Inet4LoopbackAddress:     tunOptions.Inet4LoopbackAddress,
+@@ -101,6 +103,7 @@ func decodeAutoRedirectOptions(content []byte) (*tun.Options, string, uint16, er
+ 		AutoRedirectInputMark:    options.AutoRedirectInputMark,
+ 		AutoRedirectOutputMark:   options.AutoRedirectOutputMark,
+ 		AutoRedirectResetMark:    options.AutoRedirectResetMark,
++		AutoRedirectTProxyMark:   options.AutoRedirectTProxyMark,
+ 		AutoRedirectNFQueue:      options.AutoRedirectNFQueue,
+ 		ExcludeMPTCP:             options.ExcludeMPTCP,
+ 		Inet4LoopbackAddress:     options.Inet4LoopbackAddress,
+diff --git a/option/tun.go b/option/tun.go
+index b8ec01abc438bc7d4ab0d65a5972728b5c73c449..2a20c9bb0188b98cb7fa2dd9c4d573941f8078d9 100644
+--- a/option/tun.go
++++ b/option/tun.go
+@@ -25,6 +25,7 @@ type TunInboundOptions struct {
+ 	AutoRedirectInputMark         FwMark                           `json:"auto_redirect_input_mark,omitempty"`
+ 	AutoRedirectOutputMark        FwMark                           `json:"auto_redirect_output_mark,omitempty"`
+ 	AutoRedirectResetMark         FwMark                           `json:"auto_redirect_reset_mark,omitempty"`
++	AutoRedirectTProxyMark        FwMark                           `json:"auto_redirect_tproxy_mark,omitempty"`
+ 	AutoRedirectNFQueue           uint16                           `json:"auto_redirect_nfqueue,omitempty"`
+ 	AutoRedirectFallbackRuleIndex int                              `json:"auto_redirect_iproute2_fallback_rule_index,omitempty"`
+ 	ExcludeMPTCP                  bool                             `json:"exclude_mptcp,omitempty"`
+diff --git a/option/vetroff_psiphon.go b/option/vetroff_psiphon.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..1e270c0456c2242ae7774d13dadbb96e54a19704
+--- /dev/null
++++ b/option/vetroff_psiphon.go
+@@ -0,0 +1,29 @@
++package option
++
++import (
++	"context"
++	"errors"
++	"strings"
++
++	"github.com/sagernet/sing/common/json"
++)
++
++// Read profiles saved before the upstream Conduit option was renamed. Normalize
++// before protocol selection so a personal peer cannot become an unpaired hop.
++func (o *PsiphonOutboundOptions) UnmarshalJSONContext(ctx context.Context, data []byte) error {
++	type plain PsiphonOutboundOptions
++	raw := struct {
++		*plain
++		LegacyID string `json:"conduit_pairing_id,omitempty"`
++	}{plain: (*plain)(o)}
++	if err := json.UnmarshalContextDisallowUnknownFields(ctx, data, &raw); err != nil {
++		return err
++	}
++	if legacy := strings.TrimSpace(raw.LegacyID); legacy != "" {
++		if current := strings.TrimSpace(o.InproxyPersonalCompartmentID); current != "" && current != legacy {
++			return errors.New("conflicting Conduit pairing IDs")
++		}
++		o.InproxyPersonalCompartmentID = legacy
++	}
++	return nil
++}
+diff --git a/option/vetroff_psiphon_test.go b/option/vetroff_psiphon_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..7985cc6b81cbdf5e051ec499c3f45f7ee53181ef
+--- /dev/null
++++ b/option/vetroff_psiphon_test.go
+@@ -0,0 +1,34 @@
++package option
++
++import (
++	"strings"
++	"testing"
++
++	"github.com/sagernet/sing/common/json"
++)
++
++func TestVetrOFFConduitPairing(t *testing.T) {
++	for _, input := range []string{
++		`{"conduit_pairing_id":"id"}`,
++		`{"inproxy_personal_compartment_id":"id"}`,
++		`{"conduit_pairing_id":"id","inproxy_personal_compartment_id":"id"}`,
++	} {
++		var opts PsiphonOutboundOptions
++		if err := json.UnmarshalContextDisallowUnknownFields(t.Context(), []byte(input), &opts); err != nil {
++			t.Fatal(err)
++		}
++		encoded, err := json.MarshalContext(t.Context(), opts)
++		if err != nil || opts.InproxyPersonalCompartmentID != "id" || strings.Contains(string(encoded), "conduit_pairing_id") || !strings.Contains(string(encoded), "inproxy_personal_compartment_id") {
++			t.Fatalf("bad migration: %s (%v)", encoded, err)
++		}
++	}
++	for _, input := range []string{
++		`{"conduit_pairing_id":"a","inproxy_personal_compartment_id":"b"}`,
++		`{"conduit_pairing_id":1}`, `{"conduit_unrecognized":true}`,
++	} {
++		var opts PsiphonOutboundOptions
++		if json.UnmarshalContextDisallowUnknownFields(t.Context(), []byte(input), &opts) == nil {
++			t.Fatal("unexpected success", input)
++		}
++	}
++}
+diff --git a/protocol/snell/vetroff_live_test.go b/protocol/snell/vetroff_live_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..18e1f9d1232af0a984f5597f155516607a5a7c9d
+--- /dev/null
++++ b/protocol/snell/vetroff_live_test.go
+@@ -0,0 +1,75 @@
++package snell
++
++import (
++	"context"
++	"net"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/auth"
++	N "github.com/sagernet/sing/common/network"
++)
++
++type reloadRouter struct {
++	adapter.Router
++	streamUser, packetUser string
++}
++
++func (r *reloadRouter) RouteConnectionEx(_ context.Context, _ net.Conn, m adapter.InboundContext, onClose N.CloseHandlerFunc) {
++	r.streamUser = m.User
++	onClose(nil)
++}
++
++func (r *reloadRouter) RoutePacketConnectionEx(_ context.Context, _ N.PacketConn, m adapter.InboundContext, onClose N.CloseHandlerFunc) {
++	r.packetUser = m.User
++	onClose(nil)
++}
++
++type reloadPacket struct{ N.PacketConn }
++
++func (reloadPacket) Close() error { return nil }
++
++func TestVetrOFFSnellReload(t *testing.T) {
++	h := &Inbound{quicProxy: &quicProxyServer{}, users: []option.SnellUser{{Name: "old"}}}
++	if ok, err := h.UpdateLiveUsers(&option.SnellInboundOptions{Users: []option.SnellUser{{Name: "new"}}}); ok || err != nil {
++		t.Fatal("replacing UDP and TCP users requires a new inbound")
++	}
++	for _, version := range []int{5, 6} {
++		opts := option.SnellInboundOptions{Version: version, PSK: "test-snell-psk", Users: []option.SnellUser{{Name: "old", UserKey: "old-key"}}}
++		router := new(reloadRouter)
++		created, err := NewInbound(t.Context(), router, log.NewNOPFactory().Logger(), "snell", opts)
++		if err != nil {
++			t.Fatal(err)
++		}
++		in := created.(*Inbound)
++		in.router = router
++		old, ok := in.hUsers.Find("old", "old-key")
++		if !ok {
++			t.Fatal("missing initial user")
++		}
++		opts.Users = []option.SnellUser{{Name: "new", UserKey: "new-key"}}
++		if updated, err := in.UpdateLiveUsers(&opts); err != nil || !updated {
++			t.Fatalf("v%d reload failed: %v", version, err)
++		}
++		id, ok := in.hUsers.Find("new", "new-key")
++		if !ok || id == old {
++			t.Fatal("a replacement user needs a fresh ID")
++		}
++		for _, user := range []int{old, id} {
++			ctx := auth.ContextWithUser(t.Context(), user)
++			client, peer := net.Pipe()
++			in.newConnection(ctx, client, adapter.InboundContext{}, nil)
++			client.Close()
++			peer.Close()
++			in.newPacketConnection(ctx, reloadPacket{}, adapter.InboundContext{}, nil)
++			if user == old && (router.streamUser != "" || router.packetUser != "") {
++				t.Fatal("removed user still routed")
++			}
++		}
++		if router.streamUser != "new" || router.packetUser != "new" {
++			t.Errorf("v%d new user failed to route: TCP %q, UDP %q", version, router.streamUser, router.packetUser)
++		}
++	}
++}
+diff --git a/protocol/tun/inbound.go b/protocol/tun/inbound.go
+index a446049f623c87565406d94f5a3d03f9ae69061e..0396f28251890386ab45dbf5724eea4d508f6837 100644
+--- a/protocol/tun/inbound.go
++++ b/protocol/tun/inbound.go
+@@ -227,6 +227,7 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
+ 			AutoRedirectInputMark:                 uint32(options.AutoRedirectInputMark),
+ 			AutoRedirectOutputMark:                uint32(options.AutoRedirectOutputMark),
+ 			AutoRedirectResetMark:                 uint32(options.AutoRedirectResetMark),
++			AutoRedirectTProxyMark:                uint32(options.AutoRedirectTProxyMark),
+ 			AutoRedirectNFQueue:                   nfQueue,
+ 			ExcludeMPTCP:                          options.ExcludeMPTCP,
+ 			Inet4LoopbackAddress:                  common.Filter(options.LoopbackAddress, netip.Addr.Is4),
+diff --git a/protocol/vless/vetroff_live_test.go b/protocol/vless/vetroff_live_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..d6abde9449e9e1fb31aec6818e44623cf9dccdb7
+--- /dev/null
++++ b/protocol/vless/vetroff_live_test.go
+@@ -0,0 +1,24 @@
++package vless
++
++import (
++	"testing"
++
++	"github.com/sagernet/sing-box/option"
++)
++
++func TestVetrOFFVLESSReload(t *testing.T) {
++	a := option.VLESSUser{UUID: "11111111-1111-4111-8111-111111111111"}
++	rev := a
++	rev.Reverse = &option.VLESSReverseOptions{Tag: "portal"}
++	h := &Inbound{}
++	if ok, err := h.UpdateLiveUsers(&option.VLESSInboundOptions{Users: []option.VLESSUser{a, a}}); ok || err == nil {
++		t.Fatal("duplicate UUID passed reload")
++	}
++	if ok, err := h.UpdateLiveUsers(&option.VLESSInboundOptions{Users: []option.VLESSUser{rev}}); ok || err != nil {
++		t.Fatal("adding a reverse portal requires a new inbound")
++	}
++	h.users = []option.VLESSUser{rev}
++	if ok, err := h.UpdateLiveUsers(&option.VLESSInboundOptions{Users: []option.VLESSUser{a}}); ok || err != nil {
++		t.Fatal("removing a reverse portal requires a new inbound")
++	}
++}

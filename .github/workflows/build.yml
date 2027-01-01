@@ -150,7 +150,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: SawaMEN/3x-ui
-          ref: 3f16499b0f6c99970c51b0c52abaea78399e3627
+          ref: 8c6a242e66cc8fe2081f3ae158cbd341b0ded0e6
           path: .build/panel-contract
           persist-credentials: false
       - name: Set up panel Go toolchain
@@ -174,8 +174,17 @@ jobs:
           export HIDDIFY_CONFIG_CHECK_BINARY="$VETROFF_TEST_BINARY"
           export LD_LIBRARY_PATH="$package${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           cd .build/panel-contract
-          go test ./internal/hiddify -run '^(TestVetrOFFCandidatePanelContract|TestVetrOFFCandidateRawRuntimeAndStatistics|TestPinnedProtocolTransportMatrix)$' -count=1 -v -timeout=5m
-          go test ./internal/singbox -run '^(TestNativeOutboundBinaryMatrix|TestMASQUEBinaryConfig|TestWARPMASQUEBinaryConfig|TestVetrOFFWARPEndpointBinaryConfig|TestTranslateXrayWireGuardToEndpoint)$' -count=1 -v -timeout=5m
+          check_panel_tests() {
+            local pkg=$1 report="$package/$1.jsonl"
+            shift
+            local pattern
+            pattern=$(IFS='|'; printf '^(%s)$' "$*")
+            go test -json "./internal/$pkg" -run "$pattern" -count=1 -timeout=5m | tee "$report"
+            python3 tools/ci/require-go-tests.py "$report" "$@"
+          }
+          check_panel_tests hiddify TestVetrOFFCandidatePanelContract TestVetrOFFCandidateRawRuntimeAndStatistics TestPinnedProtocolTransportMatrix
+          check_panel_tests singbox TestNativeOutboundBinaryMatrix TestMASQUEBinaryConfig TestWARPMASQUEBinaryConfig TestVetrOFFWARPEndpointBinaryConfig TestTranslateXrayWireGuardToEndpoint TestMASQUEConnections TestMASQUESpeedLimits
+          python3 tools/ci/require-go-tests.py "$package/singbox.jsonl" TestVetrOFFWARPEndpointBinaryConfig/gemini-https/endpoint-probe TestVetrOFFWARPEndpointBinaryConfig/gemini-https/gemini.google.com
       - uses: actions/upload-artifact@v4
         with:
           name: vetroff-core-${{ matrix.goos }}-${{ matrix.goarch }}

@@ -1,0 +1,140 @@
+diff --git a/redirect_linux.go b/redirect_linux.go
+index d4d9034f889c3691261a5b9ae9f9d8d0b05962b2..0c1caa5afc2bbd9295dfb1fe5ac28a4e778144e0 100644
+--- a/redirect_linux.go
++++ b/redirect_linux.go
+@@ -125,6 +125,14 @@ func NewAutoRedirect(options AutoRedirectOptions) (AutoRedirect, error) {
+ 	if inputMark == outputMark || inputMark == resetMark || outputMark == resetMark {
+ 		return nil, E.New("auto_redirect marks must be distinct")
+ 	}
++	if mark := r.tunOptions.AutoRedirectTProxyMark; mark != 0 {
++		if mark == inputMark || mark == outputMark || mark == resetMark || mark == autoRedirectFlowMark(inputMark, outputMark) {
++			return nil, E.New("auto_redirect_tproxy_mark collides with another redirect mark")
++		}
++		if runtime.GOOS == "android" && mark&androidReservedMarkMask != 0 {
++			return nil, E.New("auto_redirect_tproxy_mark overlaps Android reserved bits")
++		}
++	}
+ 	r.configureMarks(false)
+ 	err := r.initializeBackend()
+ 	if err != nil {
+@@ -669,9 +677,20 @@ const (
+ 	androidNetIDMask                 = 0xFFFF
+ )
+ 
+-func autoRedirectOutputMarkMask(inputMark uint32, outputMark uint32, resetMark uint32) uint32 {
++func autoRedirectFlowMark(inputMark, outputMark uint32) uint32 {
++	combined := inputMark | outputMark
++	switch combined {
++	case inputMark:
++		return combined &^ outputMark
++	case outputMark:
++		return combined &^ inputMark
++	}
++	return combined
++}
++
++func autoRedirectOutputMarkMask(inputMark, outputMark, resetMark, tproxyMark uint32) uint32 {
+ 	mask := outputMark
+-	for _, other := range []uint32{inputMark, resetMark} {
++	for _, other := range []uint32{inputMark, resetMark, tproxyMark} {
+ 		if other&mask == outputMark {
+ 			diff := other ^ outputMark
+ 			mask |= diff & -diff
+@@ -685,19 +704,15 @@ func (r *autoRedirect) configureMarks(enableTProxy bool) {
+ 	outputMark := r.tunOptions.AutoRedirectOutputMark
+ 	resetMark := r.tunOptions.AutoRedirectResetMark
+ 	ctMarkMask := inputMark | outputMark
+-	tunFlowMark := ctMarkMask
+-	switch tunFlowMark {
+-	case inputMark:
+-		tunFlowMark = ctMarkMask &^ outputMark
+-	case outputMark:
+-		tunFlowMark = ctMarkMask &^ inputMark
+-	}
++	tunFlowMark := autoRedirectFlowMark(inputMark, outputMark)
++	explicit := r.tunOptions.AutoRedirectTProxyMark
+ 	var tproxyMark uint32
+ 	if runtime.GOOS == "android" {
+-		androidMarkMask := inputMark | outputMark | resetMark
++		androidMarkMask := inputMark | outputMark | resetMark | explicit
+ 		if enableTProxy {
+ 			freeBits := ^uint32(androidReservedMarkMask)
+-			for bit := uint32(1); bit != 0; bit <<= 1 {
++			tproxyMark = explicit
++			for bit := uint32(1); bit != 0 && tproxyMark == 0; bit <<= 1 {
+ 				if freeBits&bit != 0 && androidMarkMask&bit == 0 {
+ 					tproxyMark = bit
+ 					break
+@@ -716,8 +731,10 @@ func (r *autoRedirect) configureMarks(enableTProxy bool) {
+ 		}
+ 		r.androidMarkMask = androidMarkMask
+ 	} else {
+-		outputMarkMask := autoRedirectOutputMarkMask(inputMark, outputMark, resetMark)
++		outputMarkMask := autoRedirectOutputMarkMask(inputMark, outputMark, resetMark, explicit)
+ 		if enableTProxy {
++			tproxyMark = explicit
++			ctMarkMask |= explicit
+ 			valid := func(candidate uint32) bool {
+ 				return candidate != 0 &&
+ 					candidate != inputMark &&
+diff --git a/tun.go b/tun.go
+index c7e9264b059d4e671680dd21555861ac587dc71f..a3dd9d54582205aed9edcb0f07e9081e22a022c9 100644
+--- a/tun.go
++++ b/tun.go
+@@ -89,6 +89,7 @@ type Options struct {
+ 	AutoRedirectInputMark                 uint32
+ 	AutoRedirectOutputMark                uint32
+ 	AutoRedirectResetMark                 uint32
++	AutoRedirectTProxyMark                uint32
+ 	AutoRedirectNFQueue                   uint16
+ 	ExcludeMPTCP                          bool
+ 	Inet4LoopbackAddress                  []netip.Addr
+diff --git a/tun_linux.go b/tun_linux.go
+index 1b95c1a8a4325e4f82bc89294db797b12a91da62..bc39cf00e4987d36f60ef62cd4a9175d99f3262d 100644
+--- a/tun_linux.go
++++ b/tun_linux.go
+@@ -957,11 +957,11 @@ func (o *Options) rules() []*netlink.Rule {
+ 			inputMarkMask  int
+ 		)
+ 		if runtime.GOOS == "android" {
+-			markMask := int(int32(inputMark | outputMark | resetMark))
++			markMask := int(int32(inputMark | outputMark | resetMark | o.AutoRedirectTProxyMark))
+ 			outputMarkMask = markMask
+ 			inputMarkMask = markMask
+ 		} else {
+-			outputMarkMask = int(int32(autoRedirectOutputMarkMask(inputMark, outputMark, resetMark)))
++			outputMarkMask = int(int32(autoRedirectOutputMarkMask(inputMark, outputMark, resetMark, o.AutoRedirectTProxyMark)))
+ 			inputMarkMask = -1
+ 		}
+ 		if p4 {
+diff --git a/vetroff_mark_linux_test.go b/vetroff_mark_linux_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..917c5addc4b25229019c13fe29b0518f59c73d8f
+--- /dev/null
++++ b/vetroff_mark_linux_test.go
+@@ -0,0 +1,25 @@
++//go:build linux && !android
++
++package tun
++
++import "testing"
++
++func TestVetrOFFExplicitTProxyMark(t *testing.T) {
++	for _, requested := range []uint32{0, 0x2026, 0x40000000} {
++		o := &Options{AutoRedirectInputMark: 0x2023, AutoRedirectOutputMark: 0x2024, AutoRedirectResetMark: 0x2025, AutoRedirectTProxyMark: requested}
++		r := &autoRedirect{tunOptions: o}
++		r.configureMarks(false)
++		if r.tproxyMark != 0 {
++			t.Fatal("mark enabled without TPROXY")
++		}
++		r.configureMarks(true)
++		if r.tproxyMark == 0 || requested != 0 && r.tproxyMark != requested || r.tproxyMark&r.outputMarkMask == o.AutoRedirectOutputMark || r.tproxyMark&r.ctMarkMask != r.tproxyMark {
++			t.Fatalf("requested %x got %x, masks %x/%x", requested, r.tproxyMark, r.outputMarkMask, r.ctMarkMask)
++		}
++	}
++	for _, m := range []uint32{0x2023, 0x2024, 0x2025, 0x2027} {
++		if _, err := NewAutoRedirect(AutoRedirectOptions{TunOptions: &Options{AutoRedirectTProxyMark: m}}); err == nil {
++			t.Fatalf("conflicting mark %x accepted", m)
++		}
++	}
++}

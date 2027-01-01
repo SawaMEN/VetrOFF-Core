@@ -1,18 +1,36 @@
-# VetrOFF-Core 0.1.4
+# VetrOFF-Core 0.1.5
 
 The release tracks the official Hiddify branches independently. The following
-commits were checked on 29 December 2026.
+commits were checked on 31 December 2026.
 
 | Source | Revision |
 | --- | --- |
-| hiddify-core main | 976874eb9a0d |
-| hiddify-sing-box v5 | 978bb3d295b8 |
-| ray2sing main | 1e1eae591d54 |
+| hiddify-core main | 2cdf9bec791c |
+| hiddify-sing-box v5 | e07bd014f40c |
+| ray2sing main | 83d00b56adf1 |
+| nested sing-tun | 9dd8e7efc625 |
 | nested sing-vmess | 3206fca7d113 |
 | Hiddify Xray fork | 03dfb66a3b4f |
 
-This update includes upstream DNS tunnel fixes, browser-based sign-in support
-in the core API and bounded QUIC uploads for iOS VPNs.
+## Upgrading from 0.1.2 or 0.1.4
+
+- The CLI accepts the five short uTLS names used by older profiles.
+  `chrome_133` and `chrome_155` select Chrome 155, as in 0.1.2.
+  `firefox_148`, `safari_26_3` and `randomizednoalpn` keep their named profiles.
+- Psiphon reads `conduit_pairing_id` as `inproxy_personal_compartment_id`.
+  Different nonempty values in one profile are rejected.
+- The TUN reads `auto_redirect_tproxy_mark` again. Zero or an omitted value
+  selects automatic allocation. Give an explicit mark its own value, distinct
+  from other redirect marks. Reserved Android bits are rejected. The configured
+  mark also reaches the root companion and Linux cleanup after a crash.
+- Raw CLI Tor profiles can still contain a local relative `data_directory`.
+  The CLI warns and leaves that directory untouched. If Tor state is needed,
+  set DataDirectory on the separate Tor service listening on 127.0.0.1:9050.
+  Absolute or escaping paths, executables, extra arguments, detours and
+  custom torrc directives in these profiles are rejected.
+- VLESS reverse portals and Snell QUIC use an inbound rebuild when their users
+  change. This keeps the portal references and the UDP and TCP user lists in sync.
+  Ordinary user lists can use the new upstream live update API.
 
 Build with Go 1.27.5. VetroffProxy is pinned to v0.1.7. The upstream sing,
 Soar and MasterDnsVPN revisions now provide the required fixes. The build
@@ -20,11 +38,11 @@ verifies the effective source trees and records each nested dependency.
 
 ## 3x-ui compatibility
 
-Version 0.1.4 restores two integrations missing from 0.1.3. The MASQUE
+This version retains the 0.1.4 fixes for two integrations missing from 0.1.3. The MASQUE
 server enforces the shared per-user upload and download limits configured
 by the panel. Existing client-side WARP profiles require no re-registration.
 The REALITY listener accepts additional server names, client version bounds,
-xver and fallback traffic limits. The upstream v5 revisions stay unchanged.
+xver and fallback traffic limits.
 
 ## Deployment
 

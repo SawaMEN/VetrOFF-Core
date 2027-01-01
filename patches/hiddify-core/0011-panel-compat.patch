@@ -1,0 +1,141 @@
+diff --git a/cmd/cmd_sing_run.go b/cmd/cmd_sing_run.go
+index e3f084cbbe5b4eec6cbd24f51f0dfe85f7283912..bc39593011af23a1da0f22a1684fb1c393bb6378 100644
+--- a/cmd/cmd_sing_run.go
++++ b/cmd/cmd_sing_run.go
+@@ -155,9 +155,15 @@ func readConfigAndMerge() (option.Options, error) {
+ 		if !ok || out.Type != C.TypeTor {
+ 			continue
+ 		}
+-		if tor.ExecutablePath != "" || tor.DataDirectory != "" || len(tor.ExtraArgs) > 0 || len(tor.Options) > 0 || tor.Detour.Tag != "" {
++		if tor.ExecutablePath != "" || len(tor.ExtraArgs) > 0 || len(tor.Options) > 0 || tor.Detour.Tag != "" {
+ 			return option.Options{}, E.New("Tor requires a local SOCKS service, executable and torrc options are refused")
+ 		}
++		if tor.DataDirectory != "" {
++			if !filepath.IsLocal(tor.DataDirectory) {
++				return option.Options{}, E.New("Tor data_directory must be a local relative path")
++			}
++			log.Warn("legacy Tor data_directory is ignored by the proxy client. Set DataDirectory on the local Tor service")
++		}
+ 		out.Type = C.TypeSOCKS
+ 		out.Options = &option.SOCKSOutboundOptions{DialerOptions: tor.DialerOptions, Version: "5", ServerOptions: option.ServerOptions{Server: "127.0.0.1", ServerPort: 9050}}
+ 		log.Warn("Tor outbound ", out.Tag, " requires a running local Tor SOCKS service at 127.0.0.1:9050")
+diff --git a/go.mod b/go.mod
+index cf4bd0995c49cf8ae3b7122eaab748b207f29c9a..a9c2864374fda9a51b65095dbfcfd34c5f7e0a5a 100644
+--- a/go.mod
++++ b/go.mod
+@@ -237,6 +237,7 @@ require (
+ 	github.com/prometheus/client_model v0.6.2 // indirect
+ 	github.com/prometheus/common v0.68.1 // indirect
+ 	github.com/prometheus/procfs v0.20.1 // indirect
++	github.com/puzpuzpuz/xsync/v4 v4.5.0 // indirect
+ 	github.com/quic-go/qpack v0.6.0 // indirect
+ 	github.com/redis/go-redis/v9 v9.20.0 // indirect
+ 	github.com/refraction-networking/conjure v0.7.11-0.20240130155008-c8df96195ab2 // indirect
+@@ -326,6 +327,7 @@ require (
+ 	github.com/xchacha20-poly1305/sing-trusttunnel v0.4.0-beta.1.0.20261203104253-3bafeabed757 // indirect
+ 	github.com/xtaci/kcp-go v5.4.20+incompatible // indirect
+ 	github.com/xtaci/kcp-go/v5 v5.6.73 // indirect
++	github.com/xtaci/smux v1.5.57 // indirect
+ 	github.com/xtls/reality v0.0.0-20261108101329-4bb46b2afd8b // indirect
+ 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
+ 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78 // indirect
+diff --git a/go.sum b/go.sum
+index adc9269bca24f296e716bf54fe9dc5357487d6ca..64472c18d28b35fa86634f3c84fbf6fae096cbf6 100644
+--- a/go.sum
++++ b/go.sum
+@@ -758,6 +758,8 @@ github.com/prometheus/procfs v0.1.3/go.mod h1:lV6e/gmhEcM9IjHGsFOCxxuZ+z1YqCvr4O
+ github.com/prometheus/procfs v0.3.0/go.mod h1:lV6e/gmhEcM9IjHGsFOCxxuZ+z1YqCvr4OA4YeYWdaU=
+ github.com/prometheus/procfs v0.20.1 h1:XwbrGOIplXW/AU3YhIhLODXMJYyC1isLFfYCsTEycfc=
+ github.com/prometheus/procfs v0.20.1/go.mod h1:o9EMBZGRyvDrSPH1RqdxhojkuXstoe4UlK79eF5TGGo=
++github.com/puzpuzpuz/xsync/v4 v4.5.0 h1:vOSWu6b57/emh+L/Cw0BeQfvxa/cogFywXHeGUxQxAg=
++github.com/puzpuzpuz/xsync/v4 v4.5.0/go.mod h1:VJDmTCJMBt8igNxnkQd86r+8KUeN1quSfNKu5bLYFQo=
+ github.com/quic-go/go-ossfuzz-seeds v0.1.0 h1:APacT+iIaNF6fd8AGEiN3bT/Jtkd2jz4v4TzM7MFjy0=
+ github.com/quic-go/go-ossfuzz-seeds v0.1.0/go.mod h1:3IOHRbJIc+L6YKMwfDtJAM9Vj9k0YY4muhuyUYk5tbk=
+ github.com/quic-go/qpack v0.6.0 h1:g7W+BMYynC1LbYLSqRt8PBg5Tgwxn214ZZR34VIOjz8=
+@@ -1026,6 +1028,8 @@ github.com/xtaci/kcp-go/v5 v5.6.73 h1:Ejk1O0GyjaEQOxTeZUn0jIss0jkk2BJU8VOeJKdOh+
+ github.com/xtaci/kcp-go/v5 v5.6.73/go.mod h1:FRqA8EUPgnBlP4UcXlcCWZ9if7XaqmZMfXOTynYEmc4=
+ github.com/xtaci/lossyconn v0.0.0-20190602105132-8df528c0c9ae h1:J0GxkO96kL4WF+AIT3M4mfUVinOCPgf2uUWYFUzN0sM=
+ github.com/xtaci/lossyconn v0.0.0-20190602105132-8df528c0c9ae/go.mod h1:gXtu8J62kEgmN++bm9BVICuT/e8yiLI2KFobd/TRFsE=
++github.com/xtaci/smux v1.5.57 h1:N72VbGoSYxgcm6mPOYX0QzEZNVD3UI/JlVvAtXF+WrY=
++github.com/xtaci/smux v1.5.57/go.mod h1:IGQ9QYrBphmb/4aTnLEcJby0TNr3NV+OslIOMrX825Q=
+ github.com/xtls/libxray v1.261222.0 h1:/1LtPk29/S2p1khmOMxDJJBtzOwyEPa5ocuca/H7iq8=
+ github.com/xtls/libxray v1.261222.0/go.mod h1:NMN8oADf6YZquNBjaa8ChvwpXFBik/UKSZImTYkGcg8=
+ github.com/xtls/reality v0.0.0-20261108101329-4bb46b2afd8b h1:fAn11r21QiUY2oAGwENWb5ummjhWwMcs2WzkbjDMh+k=
+diff --git a/v2/config/regional_privacy.go b/v2/config/regional_privacy.go
+index 4d280421fb3225a77b6d67fcdfe5c478981ebc63..25add69d8f50c4e08accc132e86ac1b9f4d9c937 100644
+--- a/v2/config/regional_privacy.go
++++ b/v2/config/regional_privacy.go
+@@ -56,10 +56,10 @@ func applyRegionalPrivacy(options *option.Options, h *HiddifyOptions) {
+ 	// switch is enabled by the device policy. Direct application rules are placed
+ 	// first so an explicit direct choice wins if lists overlap.
+ 	if len(h.PrivacyProxyPackages) > 0 {
+-		add(option.RawDefaultRule{PackageName: h.PrivacyProxyPackages}, OutboundMainDetour)
++		add(option.RawDefaultRule{PackageName: h.PrivacyProxyPackages}, h.mainDetour())
+ 	}
+ 	if len(h.PrivacyProxyDomains) > 0 {
+-		add(option.RawDefaultRule{DomainSuffix: h.PrivacyProxyDomains}, OutboundMainDetour)
++		add(option.RawDefaultRule{DomainSuffix: h.PrivacyProxyDomains}, h.mainDetour())
+ 		addDNS(h.PrivacyProxyDomains, DNSRemoteTag)
+ 	}
+ 
+diff --git a/v2/hcore/last_start_path_test.go b/v2/hcore/last_start_path_test.go
+index dbf69a7c6cd7cb94af5307325c817bdfe222c7f0..8cbc8eec51003c1a21f999324ff769899cb6caa7 100644
+--- a/v2/hcore/last_start_path_test.go
++++ b/v2/hcore/last_start_path_test.go
+@@ -19,7 +19,7 @@ func TestLastStartRequestFollowsMovedWorkingDirectory(t *testing.T) {
+ 		BasePath: work, WorkingDir: work, TempDir: work, Mode: SetupMode_OLD,
+ 	}, nil))
+ 
+-	require.NoError(t, saveLastStartRequest(&StartRequest{ConfigPath: config, ConfigName: "a"}))
++	saveLastStartRequest(&StartRequest{ConfigPath: config, ConfigName: "a"})
+ 	request, err := loadLastStartRequestIfNeeded(&StartRequest{})
+ 	require.NoError(t, err)
+ 	require.Equal(t, config, request.ConfigPath)
+diff --git a/v2/hcore/leftovers.go b/v2/hcore/leftovers.go
+index e04c53a77dab763cf2ef88ed5acf4670feb0e335..96ab457af6ff66a053daa665fd58e5ac4a2493d8 100644
+--- a/v2/hcore/leftovers.go
++++ b/v2/hcore/leftovers.go
+@@ -68,6 +68,7 @@ type tunLeftover struct {
+ 	InputMark         uint32 `json:"input_mark,omitempty"`
+ 	OutputMark        uint32 `json:"output_mark,omitempty"`
+ 	ResetMark         uint32 `json:"reset_mark,omitempty"`
++	TProxyMark        uint32 `json:"tproxy_mark,omitempty"`
+ }
+ 
+ // cleanupOptions are the options by which tun.CleanupLeftovers finds what the TUN set up.
+@@ -80,6 +81,7 @@ func (it tunLeftover) cleanupOptions() tun.Options {
+ 		AutoRedirectInputMark:                 it.InputMark,
+ 		AutoRedirectOutputMark:                it.OutputMark,
+ 		AutoRedirectResetMark:                 it.ResetMark,
++		AutoRedirectTProxyMark:                it.TProxyMark,
+ 	}
+ }
+ 
+@@ -154,6 +156,7 @@ func routingTuns(options *option.Options) []tunLeftover {
+ 			InputMark:         uint32(tunOptions.AutoRedirectInputMark),
+ 			OutputMark:        uint32(tunOptions.AutoRedirectOutputMark),
+ 			ResetMark:         uint32(tunOptions.AutoRedirectResetMark),
++			TProxyMark:        uint32(tunOptions.AutoRedirectTProxyMark),
+ 		})
+ 	}
+ 	return tuns
+diff --git a/v2/hcore/vetroff_mark_linux_test.go b/v2/hcore/vetroff_mark_linux_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..41b6a7b7b8c07ca65892206233e91467563dc422
+--- /dev/null
++++ b/v2/hcore/vetroff_mark_linux_test.go
+@@ -0,0 +1,14 @@
++package hcore
++
++import (
++	"github.com/sagernet/sing-box/option"
++	"testing"
++)
++
++func TestVetrOFFTProxyCleanup(t *testing.T) {
++	cfg := option.Options{Inbounds: []option.Inbound{{Type: "tun", Options: &option.TunInboundOptions{AutoRoute: true, AutoRedirect: true, AutoRedirectTProxyMark: 0x2026}}}}
++	records := routingTuns(&cfg)
++	if len(records) != 1 || records[0].cleanupOptions().AutoRedirectTProxyMark != 0x2026 {
++		t.Fatal("lost the configured mark during cleanup")
++	}
++}

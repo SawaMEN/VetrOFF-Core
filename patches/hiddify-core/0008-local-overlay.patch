@@ -2647,7 +2647,7 @@ index 0000000000000000000000000000000000000000..119931c9ccdb3af1007358df2f7317f4
 +	return result, nil
 +}
 diff --git a/v2/config/parser.go b/v2/config/parser.go
-index 3518d691b527ea86d98e47bffa9232a7d94895d6..76f02073c37e606eb6894792d28389e6e8d23db2 100644
+index 591ccb73d3e992a1884bb1cdafd23f608935d167..d1f234cbc6b646eca990c5440ed9c3567007b908 100644
 --- a/v2/config/parser.go
 +++ b/v2/config/parser.go
 @@ -8,6 +8,7 @@ import (
